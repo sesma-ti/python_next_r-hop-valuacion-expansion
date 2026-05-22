@@ -1,0 +1,20 @@
+services:
+  model:
+    build: ./src/model
+    volumes:
+      - coefs:/app/output
+      - ./tmp:/app/output
+
+  report:
+    build: ./src/report
+    volumes:
+      - coefs:/app/public/tmp
+      - ./tmp:/app/public/tmp
+      - ./dist:/app/html
+    depends_on:
+      - model
+    ports:
+      - "3000:3000"
+
+volumes:
+  coefs:

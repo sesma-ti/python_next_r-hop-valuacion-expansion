@@ -1,0 +1,157 @@
+---
+title: "analisis"
+output: html_document
+---
+
+```{r, echo=FALSE}
+library(quantmod)
+library(tibble)
+library(dplyr)
+library(lubridate)
+```
+
+```{r}
+ticker <- "MSFT"
+```
+
+## Histórico de precios
+
+```{r}
+prices <- getSymbols(ticker, auto.assign = FALSE) |> Ad()
+prices <- diff(log(prices)) |> na.omit()
+colnames(prices) <- c("value")
+prices <- as_tibble(prices, rownames = "index")
+prices
+```
+
+## Lista por periodos
+
+```{r}
+df_month <- prices  %>%
+  mutate(month = floor_date(as.Date(index), "month")) %>%
+  group_by(month) %>%
+  summarise(
+    mean_value = mean(value, na.rm = TRUE),
+    sd_value   = sd(value, na.rm = TRUE),
+    n          = n()
+  )
+df_month
+```
+
+```{r}
+df_year <- prices  %>%
+  mutate(year = floor_date(as.Date(index), "year")) %>%
+  group_by(year) %>%
+  summarise(
+    mean_value = mean(value, na.rm = TRUE),
+    sd_value   = sd(value, na.rm = TRUE),
+    n          = n()
+  )
+df_year
+```
+
+## Análisis de riesgos
+
+```{r}
+claims <- prices %>%
+  filter(value < 0) %>%
+  mutate(month = floor_date(as.Date(index), "month")) %>%
+  group_by(month) %>%
+  summarise(
+    mean_value = mean(value, na.rm = TRUE),
+    sd_value   = sd(value, na.rm = TRUE),
+    n          = n()
+  )
+claims
+```
+
+```{r}
+mu <- mean(claims$n)
+va <- var(claims$n)
+```
+
+```{r}
+p_hat <- 1 - va / mu
+n_hat <- (mu / p_hat) |> round()
+
+p_hat
+n_hat
+```
+
+```{r}
+van < mu
+```
+
+```{r}
+F <- rbinom(100000, n_hat, p_hat)
+hist(F, breaks = "FD", main = "Frecuencia mensual de pérdidas")
+```
+
+```{r}
+capital <- 1000
+```
+
+```{r}
+losses <- prices %>%
+  filter(value < 0) %>%
+  mutate(loss = -value)
+
+mu_sev <- mean(log(losses$loss))
+sd_sev <- sd(log(losses$loss))
+
+mu_sev
+sd_sev
+```
+
+```{r}
+sev <- mu_sev * capital
+sev
+```
+
+```{r}
+calc_severity <- function(Fn) {
+  rands <- rlnorm(Fn, mu_sev, sd_sev) 
+  rands <- rands * capital
+  rands <- capital - rands
+  rands[rands < 0] <- 0
+  rands <- sum(rands)
+  rands
+}
+```
+
+```{r}
+LD <- numeric(100000)
+
+for (i in seq_len(100000)) {
+  if (F[i] > 0) {
+    LD[i] <- calc_severity(F[i])
+  }
+}
+
+LD |> hist()
+```
+
+```{r}
+RiskProfile <- 0.5
+
+VaR_90 <- as.numeric(quantile(LD, 0.90))
+VaR_95 <- as.numeric(quantile(LD, 0.95))
+VaR_99 <- as.numeric(quantile(LD, 0.99))
+EL <- mean(LD)
+EC_99 <- VaR_99 - EL
+
+results <- list(
+  EL      = EL,
+  VaR_90  = VaR_90,
+  VaR_95  = VaR_95,
+  VaR_99  = VaR_99,
+  TVaR_90 = mean(LD[LD >= VaR_90]),
+  TVaR_95 = mean(LD[LD >= VaR_95]),
+  TVaR_99 = mean(LD[LD >= VaR_99]),
+  EC_99   = EC_99,
+  Premium = EL + RiskProfile * EC_99,
+  Score   = RiskProfile * EC_99 / EL
+)
+
+results
+```

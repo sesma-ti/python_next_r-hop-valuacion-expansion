@@ -1,0 +1,9 @@
+"0","country_code <- ""ARG"""
+"0","scaled <- country_code |>"
+"0","  get_country_data() |>"
+"0","  build_features() |>"
+"0","  standardize_features()"
+"0","ms_model <- run_markov_model(scaled)"
+"2","Error in lm.fit(x, y, offset = offset, singular.ok = singular.ok, ...) : 
+  0 (non-NA) cases
+"

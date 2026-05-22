@@ -1,0 +1,1109 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Modelo de Pérdidas Agregadas</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Syne:wght@400;500;600;700;800&family=JetBrains+Mono:wght@300;400;500&display=swap" rel="stylesheet">
+
+</head>
+<body>
+<div class="app" id="app">
+  <!-- HEADER -->
+  <header>
+    <div class="logo">MPA</div>
+    <div class="header-title">Modelo de Pérdidas Agregadas</div>
+    <div class="header-actions">
+      <span class="badge" id="sample-badge">N = 100,000</span>
+      <button class="btn btn-outline btn-sm" onclick="App.newModel()">+ Nuevo Modelo</button>
+    </div>
+  </header>
+
+  <!-- SIDEBAR -->
+  <aside class="sidebar">
+    <div class="sidebar-section">
+      <div class="sidebar-label">Modelo</div>
+      <div class="model-info">
+        <input class="model-name-input" type="text" id="model-name" placeholder="Nombre del modelo..."
+               oninput="App.updateModelName(this.value)">
+        <div class="model-id" id="model-id-display"></div>
+      </div>
+    </div>
+
+    <div class="sidebar-section">
+      <div class="sidebar-label">Riesgos</div>
+      <div id="risk-list-sidebar">
+        <div class="empty-state" style="padding: 24px 0; text-align:left">
+          <div style="font-size:12px; color: var(--text3)">Sin riesgos. Agregá uno →</div>
+        </div>
+      </div>
+      <button class="btn btn-primary" style="width:100%; justify-content:center" onclick="App.showAddRisk()">
+        + Agregar Riesgo
+      </button>
+    </div>
+
+    <div class="sidebar-section">
+      <div class="sidebar-label">Simulación</div>
+      <div class="form-group">
+        <label>Tamaño de muestra</label>
+        <select onchange="App.setSampleSize(+this.value)" id="sample-size-select">
+          <option value="10000">10,000</option>
+          <option value="50000">50,000</option>
+          <option value="100000" selected>100,000</option>
+          <option value="500000">500,000</option>
+        </select>
+      </div>
+      <button class="btn btn-success" style="width:100%; justify-content:center; margin-top:12px" onclick="App.runModel()">
+        ▶ Ejecutar Modelo
+      </button>
+      <div class="progress-bar" id="progress-bar" style="display:none">
+        <div class="progress-fill" id="progress-fill" style="width:0%"></div>
+      </div>
+    </div>
+  </aside>
+
+  <!-- MAIN -->
+  <main class="main" id="main-content">
+    <div id="view-container"></div>
+  </main>
+</div>
+
+<!-- TOAST -->
+<div class="toast" id="toast"></div>
+
+<script>
+// ============================================================
+// DOMAIN LAYER — Core types & distributions
+// ============================================================
+
+// IRandom
+class Mulberry32Random {
+  constructor(seed = Date.now()) { this._s = seed >>> 0; }
+  uniform() {
+    let t = this._s += 0x6D2B79F5;
+    t = Math.imul(t ^ t >>> 15, t | 1);
+    t ^= t + Math.imul(t ^ t >>> 7, t | 61);
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  }
+}
+
+// ============================================================
+// DISTRIBUTION REGISTRY
+// Cada distribución declara sus propios parámetros con metadata
+// suficiente para auto-generar el formulario.
+// ============================================================
+
+const DistributionRegistry = (() => {
+  const _registry = {};
+
+  function register(descriptor) {
+    _registry[descriptor.type] = descriptor;
+  }
+
+  function get(type) { return _registry[type]; }
+  function all() { return Object.values(_registry); }
+  function forRole(role) { return all().filter(d => d.roles.includes(role)); }
+  function fromJSON(obj) {
+    const desc = _registry[obj.type];
+    if (!desc) throw new Error(`Unknown distribution: ${obj.type}`);
+    return desc.fromParams(obj.params);
+  }
+  function toJSON(type, params) { return { type, params }; }
+
+  return { register, get, all, forRole, fromJSON, toJSON };
+})();
+
+// ── Poisson ──────────────────────────────────────────────────
+class PoissonDistribution {
+  constructor(lambda) { this.lambda = lambda; }
+  sample(random) {
+    const L = Math.exp(-this.lambda);
+    let k = 0, prod = 1;
+    do { k++; prod *= random.uniform(); } while (prod > L);
+    return k - 1;
+  }
+}
+DistributionRegistry.register({
+  type: 'Poisson',
+  label: 'Poisson',
+  roles: ['frequency'],
+  formula: 'P(X=k) = e^(-λ)·λᵏ/k! — λ = tasa media',
+  params: [
+    { key: 'lambda', label: 'Lambda (λ)', hint: 'Tasa media de ocurrencias', min: 0.01, step: 0.1, default: 5 }
+  ],
+  construct: p => new PoissonDistribution(p.lambda),
+  fromParams: p => new PoissonDistribution(p.lambda),
+  extractParams: d => ({ lambda: d.lambda }),
+});
+
+// ── Deterministic ─────────────────────────────────────────────
+class DeterministicDistribution {
+  constructor(value) { this.value = value; }
+  sample() { return this.value; }
+}
+DistributionRegistry.register({
+  type: 'Deterministic',
+  label: 'Determinística',
+  roles: ['frequency', 'severity'],
+  formula: 'X = c (constante fija)',
+  params: [
+    { key: 'value', label: 'Valor (c)', hint: 'Valor constante', min: 0, step: 1, default: 1000 }
+  ],
+  construct: p => new DeterministicDistribution(p.value),
+  fromParams: p => new DeterministicDistribution(p.value),
+  extractParams: d => ({ value: d.value }),
+});
+
+// ── Lognormal ─────────────────────────────────────────────────
+class LognormalDistribution {
+  constructor(mu, sigma) { this.mu = mu; this.sigma = sigma; }
+  static fromMeanStd(mean, std) {
+    const mu = Math.log(mean ** 2 / Math.sqrt(std ** 2 + mean ** 2));
+    const sigma = Math.sqrt(Math.log(1 + (std / mean) ** 2));
+    return new LognormalDistribution(mu, sigma);
+  }
+  sample(random) {
+    const u1 = random.uniform(), u2 = random.uniform();
+    const z = Math.sqrt(-2 * Math.log(u1)) * Math.cos(2 * Math.PI * u2);
+    return Math.exp(this.mu + this.sigma * z);
+  }
+}
+DistributionRegistry.register({
+  type: 'Lognormal',
+  label: 'Lognormal',
+  roles: ['severity'],
+  formula: 'X = exp(μ + σ·Z), Z~N(0,1) — parámetros en escala log',
+  params: [
+    { key: 'mu',    label: 'Media log (μ)',    hint: 'μ en escala logarítmica (0–15)', min: 0, step: 0.1, default: 7.3 },
+    { key: 'sigma', label: 'Desv. log (σ)',    hint: 'σ en escala logarítmica (0.1–2)', min: 0.01, step: 0.05, default: 0.5 }
+  ],
+  construct: p => new LognormalDistribution(p.mu, p.sigma),
+  fromParams: p => new LognormalDistribution(p.mu, p.sigma),
+  extractParams: d => ({ mu: d.mu, sigma: d.sigma }),
+});
+
+// ── Lognormal from Mean/Std (user-friendly) ───────────────────
+DistributionRegistry.register({
+  type: 'LognormalMeanStd',
+  label: 'Lognormal (Media/Desvío real)',
+  roles: ['severity'],
+  formula: 'Parámetros en escala real → convertidos a μ,σ automáticamente',
+  params: [
+    { key: 'mean', label: 'Media real',   hint: 'Valor esperado de X', min: 1, step: 100, default: 1500 },
+    { key: 'std',  label: 'Desvío real',  hint: 'Desvío estándar de X', min: 1, step: 100, default: 500 }
+  ],
+  construct: p => LognormalDistribution.fromMeanStd(p.mean, p.std),
+  fromParams: p => LognormalDistribution.fromMeanStd(p.mean, p.std),
+  extractParams: d => ({ mean: Math.exp(d.mu + d.sigma**2/2), std: 500 }), // approx
+});
+
+// ── Gamma ─────────────────────────────────────────────────────
+class GammaDistribution {
+  constructor(alpha, beta) { this.alpha = alpha; this.beta = beta; }
+  sample(random) {
+    // Marsaglia & Tsang method
+    if (this.alpha < 1) {
+      return this.sample_alpha_ge1({ uniform: () => random.uniform() }, { alpha: this.alpha + 1 }) *
+             Math.pow(random.uniform(), 1 / this.alpha);
+    }
+    return this.sample_alpha_ge1(random, this);
+  }
+  sample_alpha_ge1(random, dist) {
+    const d = dist.alpha - 1/3;
+    const c = 1 / Math.sqrt(9 * d);
+    while (true) {
+      let x, v;
+      do {
+        const u1 = random.uniform(), u2 = random.uniform();
+        x = Math.sqrt(-2 * Math.log(u1)) * Math.cos(2 * Math.PI * u2);
+        v = Math.pow(1 + c * x, 3);
+      } while (v <= 0);
+      const u = random.uniform();
+      if (u < 1 - 0.0331 * Math.pow(x, 4)) return d * v / dist.beta;
+      if (Math.log(u) < 0.5 * x * x + d * (1 - v + Math.log(v))) return d * v / dist.beta;
+    }
+  }
+}
+DistributionRegistry.register({
+  type: 'Gamma',
+  label: 'Gamma',
+  roles: ['severity'],
+  formula: 'X ~ Gamma(α, β) — forma y tasa',
+  params: [
+    { key: 'alpha', label: 'Alfa (α)', hint: 'Parámetro de forma (> 0)', min: 0.1, step: 0.1, default: 2 },
+    { key: 'beta',  label: 'Beta (β)', hint: 'Parámetro de tasa (> 0)', min: 0.0001, step: 0.001, default: 0.001 }
+  ],
+  construct: p => new GammaDistribution(p.alpha, p.beta),
+  fromParams: p => new GammaDistribution(p.alpha, p.beta),
+  extractParams: d => ({ alpha: d.alpha, beta: d.beta }),
+});
+
+// ── Pareto ───────────────────────────────────────────────────
+class ParetoDistribution {
+  constructor(alpha, xm) { this.alpha = alpha; this.xm = xm; }
+  sample(random) {
+    const u = random.uniform();
+    return this.xm / Math.pow(u, 1 / this.alpha);
+  }
+}
+DistributionRegistry.register({
+  type: 'Pareto',
+  label: 'Pareto',
+  roles: ['severity'],
+  formula: 'X = Xm / U^(1/α) — cola pesada',
+  params: [
+    { key: 'alpha', label: 'Alfa (α)', hint: 'Índice de cola (> 1)', min: 1.01, step: 0.1, default: 2 },
+    { key: 'xm',    label: 'Xm (mínimo)', hint: 'Valor mínimo de X', min: 1, step: 100, default: 1000 }
+  ],
+  construct: p => new ParetoDistribution(p.alpha, p.xm),
+  fromParams: p => new ParetoDistribution(p.alpha, p.xm),
+  extractParams: d => ({ alpha: d.alpha, xm: d.xm }),
+});
+
+// ── Negative Binomial ─────────────────────────────────────────
+class NegativeBinomialDistribution {
+  constructor(r, p) { this.r = r; this.p = p; }
+  sample(random) {
+    // NB = Poisson(Gamma) mixture
+    const lambda = new GammaDistribution(this.r, this.p / (1 - this.p)).sample(random);
+    return new PoissonDistribution(lambda).sample(random);
+  }
+}
+DistributionRegistry.register({
+  type: 'NegativeBinomial',
+  label: 'Binomial Negativa',
+  roles: ['frequency'],
+  formula: 'X ~ NB(r, p) — mezcla Poisson-Gamma (sobredispersión)',
+  params: [
+    { key: 'r', label: 'r (sobredispersión)', hint: 'Parámetro de dispersión (> 0)', min: 0.1, step: 0.1, default: 3 },
+    { key: 'p', label: 'p (probabilidad)',    hint: 'Probabilidad de éxito (0–1)', min: 0.01, max: 0.99, step: 0.01, default: 0.3 }
+  ],
+  construct: p => new NegativeBinomialDistribution(p.r, p.p),
+  fromParams: p => new NegativeBinomialDistribution(p.r, p.p),
+  extractParams: d => ({ r: d.r, p: d.p }),
+});
+
+// ── Uniform ───────────────────────────────────────────────────
+class UniformDistribution {
+  constructor(a, b) { this.a = a; this.b = b; }
+  sample(random) { return this.a + random.uniform() * (this.b - this.a); }
+}
+DistributionRegistry.register({
+  type: 'Uniform',
+  label: 'Uniforme',
+  roles: ['frequency', 'severity'],
+  formula: 'X ~ U(a, b)',
+  params: [
+    { key: 'a', label: 'Mínimo (a)', hint: 'Límite inferior', min: 0, step: 1, default: 0 },
+    { key: 'b', label: 'Máximo (b)', hint: 'Límite superior', min: 1, step: 1, default: 1000 }
+  ],
+  construct: p => new UniformDistribution(p.a, p.b),
+  fromParams: p => new UniformDistribution(p.a, p.b),
+  extractParams: d => ({ a: d.a, b: d.b }),
+});
+
+// ============================================================
+// RISK
+// ============================================================
+class Risk {
+  constructor({ id, name, frequency, severity }) {
+    this.id = id;
+    this.name = name;
+    this.frequency = frequency;
+    this.severity = severity;
+  }
+}
+
+// ============================================================
+// LOSS MODEL
+// ============================================================
+class LossModel {
+  constructor() {
+    this.id = 'model_' + Math.random().toString(36).slice(2, 9);
+    this.name = 'Nuevo Modelo';
+    this.sample_size = 100000;
+    this.risks = [];
+    this.loss_distribution = null;
+    this.ran_at = null;
+  }
+
+  addRisk(risk) { this.risks.push(risk); }
+  removeRisk(id) { this.risks = this.risks.filter(r => r.id !== id); }
+
+  run(onProgress) {
+    const random = new Mulberry32Random(Date.now());
+    const ld = new Float64Array(this.sample_size);
+    for (let i = 0; i < this.sample_size; i++) {
+      let total = 0;
+      for (const risk of this.risks) {
+        const freq = Math.round(risk.frequency.sample(random));
+        for (let j = 0; j < freq; j++) {
+          total += risk.severity.sample(random);
+        }
+      }
+      ld[i] = total;
+      if (onProgress && i % 10000 === 0) onProgress(i / this.sample_size);
+    }
+    this.loss_distribution = ld;
+    this.ran_at = new Date().toISOString();
+    return ld;
+  }
+
+  toJSON() {
+    return {
+      id: this.id,
+      name: this.name,
+      sample_size: this.sample_size,
+      risks: this.risks.map(r => ({
+        id: r.id,
+        name: r.name,
+        frequency: extractDistJSON(r.frequency),
+        severity: extractDistJSON(r.severity),
+      })),
+      ran_at: this.ran_at,
+    };
+  }
+
+  static fromJSON(obj) {
+    const m = new LossModel();
+    m.id = obj.id;
+    m.name = obj.name;
+    m.sample_size = obj.sample_size || 100000;
+    m.ran_at = obj.ran_at || null;
+    m.risks = (obj.risks || []).map(r => new Risk({
+      id: r.id,
+      name: r.name,
+      frequency: DistributionRegistry.fromJSON(r.frequency),
+      severity: DistributionRegistry.fromJSON(r.severity),
+    }));
+    return m;
+  }
+}
+
+// Extraer JSON de una instancia de distribución
+function extractDistJSON(dist) {
+  for (const desc of DistributionRegistry.all()) {
+    if (dist instanceof eval(desc.type + 'Distribution') ||
+        (desc.type === 'LognormalMeanStd' && dist instanceof LognormalDistribution)) {
+      // We need a cleaner approach
+    }
+  }
+  // Use constructor name matching
+  const ctorName = dist.constructor.name; // e.g. "PoissonDistribution"
+  const type = ctorName.replace('Distribution', '');
+  const desc = DistributionRegistry.get(type) || DistributionRegistry.get(type + 'MeanStd');
+  if (!desc) return { type: 'Unknown', params: {} };
+  return { type: desc.type, params: desc.extractParams(dist) };
+}
+
+// ============================================================
+// APP STATE
+// ============================================================
+const State = {
+  model: new LossModel(),
+  activeRiskId: null,
+  currentTab: 'risks', // 'risks' | 'results' | 'json'
+  running: false,
+  editingRisk: null, // risk being edited/added
+  isNewRisk: false,
+  results: null,
+};
+
+// ============================================================
+// APP CONTROLLER
+// ============================================================
+const App = {
+
+  init() {
+    this.render();
+  },
+
+  newModel() {
+    State.model = new LossModel();
+    State.activeRiskId = null;
+    State.results = null;
+    State.editingRisk = null;
+    State.currentTab = 'risks';
+    this.render();
+    toast('Nuevo modelo creado', 'success');
+  },
+
+  updateModelName(name) {
+    State.model.name = name;
+    document.getElementById('model-id-display').textContent = State.model.id;
+  },
+
+  setSampleSize(n) {
+    State.model.sample_size = n;
+    document.getElementById('sample-badge').textContent = `N = ${n.toLocaleString()}`;
+  },
+
+  showAddRisk() {
+    State.editingRisk = {
+      id: 'risk_' + Math.random().toString(36).slice(2, 7),
+      name: '',
+      freqType: 'Poisson',
+      freqParams: { lambda: 5 },
+      sevType: 'LognormalMeanStd',
+      sevParams: { mean: 1500, std: 500 },
+    };
+    State.isNewRisk = true;
+    State.currentTab = 'risks';
+    this.renderMain();
+  },
+
+  editRisk(id) {
+    const risk = State.model.risks.find(r => r.id === id);
+    if (!risk) return;
+    const freqJSON = extractDistJSON(risk.frequency);
+    const sevJSON = extractDistJSON(risk.severity);
+    State.editingRisk = {
+      id: risk.id,
+      name: risk.name,
+      freqType: freqJSON.type,
+      freqParams: { ...freqJSON.params },
+      sevType: sevJSON.type,
+      sevParams: { ...sevJSON.params },
+    };
+    State.isNewRisk = false;
+    State.currentTab = 'risks';
+    this.renderMain();
+  },
+
+  saveRisk() {
+    const e = State.editingRisk;
+    if (!e.name.trim()) { toast('Ingresá un nombre para el riesgo', 'error'); return; }
+
+    const freqDesc = DistributionRegistry.get(e.freqType);
+    const sevDesc = DistributionRegistry.get(e.sevType);
+
+    const freq = freqDesc.construct(e.freqParams);
+    const sev = sevDesc.construct(e.sevParams);
+
+    const risk = new Risk({ id: e.id, name: e.name, frequency: freq, severity: sev });
+
+    if (State.isNewRisk) {
+      State.model.addRisk(risk);
+    } else {
+      const idx = State.model.risks.findIndex(r => r.id === e.id);
+      if (idx >= 0) State.model.risks[idx] = risk;
+    }
+
+    State.editingRisk = null;
+    State.activeRiskId = risk.id;
+    this.render();
+    toast(State.isNewRisk ? 'Riesgo agregado' : 'Riesgo actualizado', 'success');
+  },
+
+  cancelRisk() {
+    State.editingRisk = null;
+    this.renderMain();
+  },
+
+  deleteRisk(id) {
+    State.model.removeRisk(id);
+    if (State.activeRiskId === id) State.activeRiskId = null;
+    this.render();
+    toast('Riesgo eliminado', 'success');
+  },
+
+  setTab(tab) {
+    State.currentTab = tab;
+    State.editingRisk = null;
+    this.renderMain();
+  },
+
+  updateRiskField(field, value) {
+    State.editingRisk[field] = value;
+  },
+
+  onFreqTypeChange(type) {
+    State.editingRisk.freqType = type;
+    const desc = DistributionRegistry.get(type);
+    State.editingRisk.freqParams = {};
+    desc.params.forEach(p => { State.editingRisk.freqParams[p.key] = p.default; });
+    this.renderMain();
+  },
+
+  onSevTypeChange(type) {
+    State.editingRisk.sevType = type;
+    const desc = DistributionRegistry.get(type);
+    State.editingRisk.sevParams = {};
+    desc.params.forEach(p => { State.editingRisk.sevParams[p.key] = p.default; });
+    this.renderMain();
+  },
+
+  updateParam(role, key, value) {
+    const num = parseFloat(value);
+    if (role === 'freq') State.editingRisk.freqParams[key] = isNaN(num) ? value : num;
+    else State.editingRisk.sevParams[key] = isNaN(num) ? value : num;
+  },
+
+  runModel() {
+    if (State.model.risks.length === 0) {
+      toast('Agregá al menos un riesgo antes de ejecutar', 'error');
+      return;
+    }
+    if (State.running) return;
+    State.running = true;
+
+    const progressBar = document.getElementById('progress-bar');
+    const progressFill = document.getElementById('progress-fill');
+    progressBar.style.display = 'block';
+    progressFill.style.width = '0%';
+
+    // Run in chunks using setTimeout to not block UI
+    setTimeout(() => {
+      const random = new Mulberry32Random(Date.now());
+      const n = State.model.sample_size;
+      const ld = new Float64Array(n);
+
+      let i = 0;
+      const chunkSize = 5000;
+
+      function runChunk() {
+        const end = Math.min(i + chunkSize, n);
+        for (; i < end; i++) {
+          let total = 0;
+          for (const risk of State.model.risks) {
+            const freq = Math.round(risk.frequency.sample(random));
+            for (let j = 0; j < freq; j++) total += risk.severity.sample(random);
+          }
+          ld[i] = total;
+        }
+        const pct = (i / n * 100).toFixed(0);
+        progressFill.style.width = pct + '%';
+
+        if (i < n) {
+          setTimeout(runChunk, 0);
+        } else {
+          State.model.loss_distribution = ld;
+          State.model.ran_at = new Date().toISOString();
+          State.running = false;
+          progressBar.style.display = 'none';
+
+          // Compute stats
+          const sorted = [...ld].sort((a, b) => a - b);
+          const mean = sorted.reduce((s, x) => s + x, 0) / n;
+          const variance = sorted.reduce((s, x) => s + (x - mean) ** 2, 0) / n;
+          State.results = {
+            n,
+            mean,
+            std: Math.sqrt(variance),
+            p50: sorted[Math.floor(n * 0.50)],
+            p75: sorted[Math.floor(n * 0.75)],
+            p95: sorted[Math.floor(n * 0.95)],
+            p99: sorted[Math.floor(n * 0.99)],
+            p999: sorted[Math.floor(n * 0.999)],
+            min: sorted[0],
+            max: sorted[n - 1],
+            sorted,
+          };
+          State.currentTab = 'results';
+          App.renderMain();
+          toast('Simulación completada', 'success');
+        }
+      }
+
+      runChunk();
+    }, 50);
+  },
+
+  exportJSON() {
+    const json = JSON.stringify(State.model.toJSON(), null, 2);
+    const blob = new Blob([json], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = (State.model.name || 'model').replace(/\s/g, '_') + '.json';
+    a.click();
+    URL.revokeObjectURL(url);
+    toast('JSON exportado', 'success');
+  },
+
+  importJSON() {
+    const ta = document.getElementById('import-textarea');
+    try {
+      const obj = JSON.parse(ta.value);
+      State.model = LossModel.fromJSON(obj);
+      State.results = null;
+      State.editingRisk = null;
+      State.currentTab = 'risks';
+      ta.value = '';
+      this.render();
+      toast('Modelo importado correctamente', 'success');
+    } catch (e) {
+      toast('JSON inválido: ' + e.message, 'error');
+    }
+  },
+
+  // ── RENDER ────────────────────────────────────────────────
+
+  render() {
+    this.renderSidebar();
+    this.renderMain();
+    document.getElementById('model-name').value = State.model.name;
+    document.getElementById('model-id-display').textContent = State.model.id;
+    document.getElementById('sample-size-select').value = State.model.sample_size;
+    document.getElementById('sample-badge').textContent = `N = ${State.model.sample_size.toLocaleString()}`;
+  },
+
+  renderSidebar() {
+    const list = document.getElementById('risk-list-sidebar');
+    if (State.model.risks.length === 0) {
+      list.innerHTML = `<div style="font-size:12px; color: var(--text3); padding: 4px 0 12px">Sin riesgos agregados.</div>`;
+      return;
+    }
+    list.innerHTML = State.model.risks.map((r, i) => `
+      <div class="risk-item-sidebar ${State.activeRiskId === r.id ? 'active' : ''}"
+           onclick="App.editRisk('${r.id}')">
+        <div class="risk-dot color-${i % 8}"></div>
+        <div class="risk-item-info">
+          <div class="risk-item-name">${escHtml(r.name)}</div>
+          <div class="risk-item-sub">${extractDistJSON(r.frequency).type} / ${extractDistJSON(r.severity).type}</div>
+        </div>
+        <button class="risk-delete-btn" onclick="event.stopPropagation(); App.deleteRisk('${r.id}')">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/>
+          </svg>
+        </button>
+      </div>
+    `).join('');
+  },
+
+  renderMain() {
+    const container = document.getElementById('view-container');
+
+    if (State.editingRisk) {
+      container.innerHTML = this.renderRiskForm();
+      return;
+    }
+
+    const tabs = `
+      <div class="tabs">
+        <button class="tab-btn ${State.currentTab === 'risks' ? 'active' : ''}" onclick="App.setTab('risks')">Riesgos</button>
+        <button class="tab-btn ${State.currentTab === 'results' ? 'active' : ''}" onclick="App.setTab('results')">Resultados</button>
+        <button class="tab-btn ${State.currentTab === 'json' ? 'active' : ''}" onclick="App.setTab('json')">JSON</button>
+      </div>`;
+
+    if (State.currentTab === 'risks') {
+      container.innerHTML = tabs + this.renderRisksTab();
+    } else if (State.currentTab === 'results') {
+      container.innerHTML = tabs + this.renderResultsTab();
+      if (State.results) this.drawHistogram();
+    } else {
+      container.innerHTML = tabs + this.renderJSONTab();
+    }
+  },
+
+  renderRisksTab() {
+    if (State.model.risks.length === 0) {
+      return `
+        <div class="empty-state">
+          <div class="empty-state-icon">⚡</div>
+          <div class="empty-state-title">Sin riesgos en el modelo</div>
+          <div class="empty-state-sub">Hacé click en "Agregar Riesgo" en el panel izquierdo<br>para comenzar a construir tu modelo de pérdidas.</div>
+          <br>
+          <button class="btn btn-primary" onclick="App.showAddRisk()">+ Agregar primer riesgo</button>
+        </div>`;
+    }
+    return State.model.risks.map((r, i) => {
+      const fj = extractDistJSON(r.frequency);
+      const sj = extractDistJSON(r.severity);
+      return `
+        <div class="card">
+          <div class="card-header">
+            <div class="card-icon" style="background: rgba(${colorForIndex(i)},0.12);">
+              <div class="risk-dot color-${i % 8}" style="width:12px;height:12px"></div>
+            </div>
+            <div>
+              <div class="card-title">${escHtml(r.name)}</div>
+              <div class="card-subtitle">${r.id}</div>
+            </div>
+            <div style="margin-left:auto; display:flex; gap:8px">
+              <button class="btn btn-outline btn-sm" onclick="App.editRisk('${r.id}')">Editar</button>
+              <button class="btn btn-danger-outline btn-sm" onclick="App.deleteRisk('${r.id}')">Eliminar</button>
+            </div>
+          </div>
+          <div style="display:grid; grid-template-columns:1fr 1fr; gap:14px">
+            <div class="dist-section">
+              <div class="dist-section-header">
+                <span class="dist-type-badge dist-freq">FRECUENCIA</span>
+                <span class="dist-section-title">${fj.type}</span>
+              </div>
+              <div style="font-family:var(--mono); font-size:12px; color:var(--text2)">
+                ${Object.entries(fj.params).map(([k,v]) => `<span style="color:var(--text3)">${k}:</span> ${typeof v === 'number' ? v.toFixed(4) : v}`).join('&nbsp;&nbsp;')}
+              </div>
+            </div>
+            <div class="dist-section">
+              <div class="dist-section-header">
+                <span class="dist-type-badge dist-sev">SEVERIDAD</span>
+                <span class="dist-section-title">${sj.type}</span>
+              </div>
+              <div style="font-family:var(--mono); font-size:12px; color:var(--text2)">
+                ${Object.entries(sj.params).map(([k,v]) => `<span style="color:var(--text3)">${k}:</span> ${typeof v === 'number' ? v.toFixed(4) : v}`).join('&nbsp;&nbsp;')}
+              </div>
+            </div>
+          </div>
+        </div>`;
+    }).join('');
+  },
+
+  renderRiskForm() {
+    const e = State.editingRisk;
+    const freqDists = DistributionRegistry.forRole('frequency');
+    const sevDists = DistributionRegistry.forRole('severity');
+    const freqDesc = DistributionRegistry.get(e.freqType);
+    const sevDesc = DistributionRegistry.get(e.sevType);
+
+    return `
+      <div style="display:flex; align-items:center; gap:12px; margin-bottom:24px">
+        <button class="btn btn-outline btn-sm" onclick="App.cancelRisk()">← Volver</button>
+        <h2 style="font-size:18px; font-weight:700">${State.isNewRisk ? 'Agregar Riesgo' : 'Editar Riesgo'}</h2>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div class="card-icon" style="background:rgba(108,99,255,0.12); font-size:20px">🎯</div>
+          <div>
+            <div class="card-title">Identificación</div>
+            <div class="card-subtitle">Nombre e ID del riesgo</div>
+          </div>
+        </div>
+        <div class="form-grid">
+          <div class="form-group">
+            <label>Nombre del riesgo</label>
+            <input type="text" placeholder="Ej: Riesgo Operacional" value="${escHtml(e.name)}"
+                   oninput="App.updateRiskField('name', this.value)">
+          </div>
+          <div class="form-group">
+            <label>ID</label>
+            <input type="text" value="${escHtml(e.id)}" readonly
+                   style="opacity:0.5; cursor:not-allowed">
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div class="card-icon" style="background:rgba(251,191,36,0.12)">🔢</div>
+          <div>
+            <div class="card-title">Distribución de Frecuencia</div>
+            <div class="card-subtitle">¿Cuántos eventos ocurren?</div>
+          </div>
+        </div>
+        <div class="form-group" style="margin-bottom:16px">
+          <label>Tipo de distribución</label>
+          <select onchange="App.onFreqTypeChange(this.value)">
+            ${freqDists.map(d => `<option value="${d.type}" ${d.type === e.freqType ? 'selected' : ''}>${d.label}</option>`).join('')}
+          </select>
+        </div>
+        <div class="formula-hint">${freqDesc.formula}</div>
+        <div class="params-grid" style="margin-top:14px">
+          ${freqDesc.params.map(p => `
+            <div class="form-group">
+              <label>${p.label}</label>
+              <input type="number" value="${e.freqParams[p.key] ?? p.default}"
+                     min="${p.min ?? ''}" max="${p.max ?? ''}" step="${p.step ?? 1}"
+                     title="${p.hint}"
+                     oninput="App.updateParam('freq', '${p.key}', this.value)">
+            </div>
+          `).join('')}
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div class="card-icon" style="background:rgba(56,189,248,0.12)">💰</div>
+          <div>
+            <div class="card-title">Distribución de Severidad</div>
+            <div class="card-subtitle">¿Cuánto pierde por evento?</div>
+          </div>
+        </div>
+        <div class="form-group" style="margin-bottom:16px">
+          <label>Tipo de distribución</label>
+          <select onchange="App.onSevTypeChange(this.value)">
+            ${sevDists.map(d => `<option value="${d.type}" ${d.type === e.sevType ? 'selected' : ''}>${d.label}</option>`).join('')}
+          </select>
+        </div>
+        <div class="formula-hint">${sevDesc.formula}</div>
+        <div class="params-grid" style="margin-top:14px">
+          ${sevDesc.params.map(p => `
+            <div class="form-group">
+              <label>${p.label}</label>
+              <input type="number" value="${e.sevParams[p.key] ?? p.default}"
+                     min="${p.min ?? ''}" max="${p.max ?? ''}" step="${p.step ?? 1}"
+                     title="${p.hint}"
+                     oninput="App.updateParam('sev', '${p.key}', this.value)">
+            </div>
+          `).join('')}
+        </div>
+      </div>
+
+      <div class="btn-group">
+        <button class="btn btn-primary" onclick="App.saveRisk()">
+          ${State.isNewRisk ? '+ Agregar al modelo' : '✓ Guardar cambios'}
+        </button>
+        <button class="btn btn-outline" onclick="App.cancelRisk()">Cancelar</button>
+      </div>
+    `;
+  },
+
+  renderResultsTab() {
+    if (!State.results) {
+      return `
+        <div class="empty-state">
+          <div class="empty-state-icon">📊</div>
+          <div class="empty-state-title">Sin resultados todavía</div>
+          <div class="empty-state-sub">Ejecutá el modelo desde el panel izquierdo<br>para ver la distribución de pérdidas.</div>
+        </div>`;
+    }
+    const r = State.results;
+    const fmt = n => n >= 1e9 ? (n/1e9).toFixed(2)+'B' : n >= 1e6 ? (n/1e6).toFixed(2)+'M' : n >= 1e3 ? (n/1e3).toFixed(1)+'K' : n.toFixed(0);
+    return `
+      <div class="results-header">
+        <div>
+          <div style="font-size:18px; font-weight:700">Distribución de Pérdidas</div>
+          <div style="font-size:12px; color:var(--text3); font-family:var(--mono); margin-top:4px">
+            N = ${r.n.toLocaleString()} · Ejecutado: ${State.model.ran_at ? new Date(State.model.ran_at).toLocaleString('es') : ''}
+          </div>
+        </div>
+        <button class="btn btn-outline btn-sm" onclick="App.runModel()">↺ Re-ejecutar</button>
+      </div>
+
+      <div class="stat-grid">
+        <div class="stat-card">
+          <div class="stat-label">Media</div>
+          <div class="stat-value accent">${fmt(r.mean)}</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">Desvío Estándar</div>
+          <div class="stat-value">${fmt(r.std)}</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">Mediana (p50)</div>
+          <div class="stat-value">${fmt(r.p50)}</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">VaR 95%</div>
+          <div class="stat-value warn">${fmt(r.p95)}</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">VaR 99%</div>
+          <div class="stat-value warn">${fmt(r.p99)}</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">VaR 99.9%</div>
+          <div class="stat-value" style="color:var(--danger)">${fmt(r.p999)}</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">Mínimo</div>
+          <div class="stat-value">${fmt(r.min)}</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">Máximo</div>
+          <div class="stat-value">${fmt(r.max)}</div>
+        </div>
+      </div>
+
+      <div class="histogram-container">
+        <div style="font-size:12px; color:var(--text3); font-family:var(--mono); margin-bottom:12px; letter-spacing:0.1em; text-transform:uppercase">
+          Histograma de pérdidas agregadas
+        </div>
+        <canvas id="histogram"></canvas>
+      </div>
+
+      <div class="card">
+        <div style="font-size:13px; font-weight:600; margin-bottom:12px">Percentiles clave</div>
+        <table style="width:100%; font-family:var(--mono); font-size:12px; border-collapse:collapse">
+          <tr style="color:var(--text3)">
+            <th style="text-align:left; padding:6px 0; border-bottom:1px solid var(--border)">Percentil</th>
+            <th style="text-align:right; padding:6px 0; border-bottom:1px solid var(--border)">Valor</th>
+          </tr>
+          ${[50,75,90,95,99,99.5,99.9].map(pct => {
+            const idx = Math.floor(r.n * pct / 100);
+            const val = r.sorted[Math.min(idx, r.n-1)];
+            return `<tr>
+              <td style="padding:8px 0; border-bottom:1px solid var(--border); color:var(--text2)">p${pct}</td>
+              <td style="text-align:right; padding:8px 0; border-bottom:1px solid var(--border); color:var(--text)">${fmt(val)}</td>
+            </tr>`;
+          }).join('')}
+        </table>
+      </div>
+    `;
+  },
+
+  drawHistogram() {
+    const canvas = document.getElementById('histogram');
+    if (!canvas || !State.results) return;
+
+    const dpr = window.devicePixelRatio || 1;
+    const rect = canvas.getBoundingClientRect();
+    canvas.width = rect.width * dpr;
+    canvas.height = 220 * dpr;
+    const ctx = canvas.getContext('2d');
+    ctx.scale(dpr, dpr);
+    const W = rect.width, H = 220;
+
+    const data = State.results.sorted;
+    const n = data.length;
+    const p1 = data[Math.floor(n * 0.005)];
+    const p99 = data[Math.floor(n * 0.995)];
+    const bins = 80;
+    const binW = (p99 - p1) / bins;
+    const counts = new Array(bins).fill(0);
+    for (const v of data) {
+      if (v < p1 || v > p99) continue;
+      const b = Math.min(Math.floor((v - p1) / binW), bins - 1);
+      counts[b]++;
+    }
+    const maxCount = Math.max(...counts);
+
+    // Padding
+    const pad = { l: 60, r: 20, t: 20, b: 40 };
+    const gW = W - pad.l - pad.r;
+    const gH = H - pad.t - pad.b;
+
+    ctx.clearRect(0, 0, W, H);
+
+    // Grid lines
+    ctx.strokeStyle = '#2a2a3a';
+    ctx.lineWidth = 1;
+    for (let i = 0; i <= 4; i++) {
+      const y = pad.t + gH - (i / 4) * gH;
+      ctx.beginPath();
+      ctx.moveTo(pad.l, y);
+      ctx.lineTo(W - pad.r, y);
+      ctx.stroke();
+    }
+
+    // Bars
+    const bw = gW / bins;
+    for (let i = 0; i < bins; i++) {
+      const h = (counts[i] / maxCount) * gH;
+      const x = pad.l + i * bw;
+      const y = pad.t + gH - h;
+
+      // Color gradient based on percentile position
+      const pctPos = (p1 + i * binW) / State.results.p99;
+      const alpha = 0.7 + 0.3 * (i / bins);
+      ctx.fillStyle = pctPos > 0.99 ? `rgba(248,113,113,${alpha})` :
+                      pctPos > 0.95 ? `rgba(251,191,36,${alpha})` :
+                                      `rgba(108,99,255,${alpha})`;
+      ctx.fillRect(x + 1, y, Math.max(1, bw - 2), h);
+    }
+
+    // VaR lines
+    const drawVarLine = (pct, color, label) => {
+      const val = State.results['p' + pct.toString().replace('.','')];
+      if (!val || val < p1 || val > p99) return;
+      const x = pad.l + ((val - p1) / (p99 - p1)) * gW;
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([4, 3]);
+      ctx.beginPath();
+      ctx.moveTo(x, pad.t);
+      ctx.lineTo(x, pad.t + gH);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = color;
+      ctx.font = '10px JetBrains Mono, monospace';
+      ctx.fillText(label, x + 3, pad.t + 14);
+    };
+    drawVarLine(95, 'rgba(251,191,36,0.8)', 'p95');
+    drawVarLine(99, 'rgba(248,113,113,0.8)', 'p99');
+
+    // X axis labels
+    ctx.fillStyle = '#5a5a78';
+    ctx.font = '10px JetBrains Mono, monospace';
+    ctx.textAlign = 'center';
+    const fmt = n => n >= 1e6 ? (n/1e6).toFixed(1)+'M' : n >= 1e3 ? (n/1e3).toFixed(0)+'K' : n.toFixed(0);
+    for (let i = 0; i <= 4; i++) {
+      const val = p1 + (p99 - p1) * i / 4;
+      const x = pad.l + (i / 4) * gW;
+      ctx.fillText(fmt(val), x, H - 8);
+    }
+
+    // Y axis labels
+    ctx.textAlign = 'right';
+    for (let i = 0; i <= 4; i++) {
+      const y = pad.t + gH - (i / 4) * gH;
+      ctx.fillText(fmt(maxCount * i / 4), pad.l - 6, y + 4);
+    }
+  },
+
+  renderJSONTab() {
+    const json = State.model.toJSON();
+    const jsonStr = JSON.stringify(json, null, 2);
+    const highlighted = jsonStr
+      .replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
+      .replace(/"([^"]+)":/g, '<span class="json-key">"$1"</span>:')
+      .replace(/: "([^"]*)"/g, ': <span class="json-str">"$1"</span>')
+      .replace(/: (-?\d+\.?\d*)/g, ': <span class="json-num">$1</span>')
+      .replace(/: (true|false)/g, ': <span class="json-bool">$1</span>');
+
+    return `
+      <div class="json-container">
+        <div class="json-toolbar">
+          <span class="json-toolbar-title">SERIALIZACIÓN DEL MODELO</span>
+          <div style="display:flex; gap:8px">
+            <button class="btn btn-outline btn-sm" onclick="App.copyJSON()">Copiar</button>
+            <button class="btn btn-success btn-sm" onclick="App.exportJSON()">↓ Exportar .json</button>
+          </div>
+        </div>
+        <div class="json-body">
+          <pre>${highlighted}</pre>
+        </div>
+        <div class="json-import-area">
+          <div style="font-size:11px; color:var(--text3); font-family:var(--mono); letter-spacing:0.1em; text-transform:uppercase; margin-bottom:10px">
+            Importar modelo desde JSON
+          </div>
+          <textarea id="import-textarea" placeholder='Pegá aquí el JSON de un modelo previamente exportado...'></textarea>
+          <button class="btn btn-primary btn-sm" style="margin-top:10px" onclick="App.importJSON()">
+            ↑ Importar modelo
+          </button>
+        </div>
+      </div>
+    `;
+  },
+
+  copyJSON() {
+    const json = JSON.stringify(State.model.toJSON(), null, 2);
+    navigator.clipboard.writeText(json).then(() => toast('JSON copiado al portapapeles', 'success'));
+  },
+};
+
+// ============================================================
+// UTILS
+// ============================================================
+
+function escHtml(s) {
+  return String(s)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function colorForIndex(i) {
+  const colors = ['108,99,255','56,189,248','52,211,153','251,191,36','248,113,113','167,139,250','251,146,60','232,121,249'];
+  return colors[i % colors.length];
+}
+
+let _toastTimer;
+function toast(msg, type = 'success') {
+  const el = document.getElementById('toast');
+  el.textContent = (type === 'success' ? '✓ ' : '✕ ') + msg;
+  el.className = `toast ${type} show`;
+  clearTimeout(_toastTimer);
+  _toastTimer = setTimeout(() => { el.className = 'toast'; }, 3000);
+}
+
+// ============================================================
+// INIT
+// ============================================================
+App.init();
+</script>
+</body>
+</html>

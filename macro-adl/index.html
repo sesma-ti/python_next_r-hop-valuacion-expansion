@@ -1,0 +1,479 @@
+<code class="language-bash" style="color: rgb(234, 236, 240); background: transparent; font-family: var(--font-mono); white-space: pre-wrap;"><span class="token token" style="color: rgb(155, 233, 99);"><span class="token token" style="color: rgb(112, 184, 255);">cat</span><span> </span><span class="token token" style="color: rgb(234, 236, 240);">&gt;</span><span> /mnt/user-data/outputs/portafolio_galicia.R </span><span class="token token" style="color: rgb(234, 236, 240);">&lt;&lt;</span><span> </span><span class="token token" style="color: rgb(155, 233, 99);">'RSCRIPT'
+</span></span><span class="token token" style="color: rgb(155, 233, 99);"># =============================================================================
+</span><span class="token token" style="color: rgb(155, 233, 99);"># PORTAFOLIO MAXIMO SHARPE - ADRs EN DOLARES (NYSE/NASDAQ)
+</span><span class="token token" style="color: rgb(155, 233, 99);"># Tickers: YPF | LOMA | GGAL | PAM | MELI
+</span><span class="token token" style="color: rgb(155, 233, 99);"># Benchmark: Merval dolarizado (^MERV / 1500 ARS per USD)
+</span><span class="token token" style="color: rgb(155, 233, 99);"># Tasa libre de riesgo: 5% TNA (USD)
+</span><span class="token token" style="color: rgb(155, 233, 99);"># Autor: [Tu nombre]
+</span><span class="token token" style="color: rgb(155, 233, 99);"># =============================================================================
+</span><span class="token token" style="color: rgb(155, 233, 99);">
+</span><span class="token token" style="color: rgb(155, 233, 99);"># -----------------------------------------------------------------------------
+</span><span class="token token" style="color: rgb(155, 233, 99);"># 0. LIBRERIAS
+</span><span class="token token" style="color: rgb(155, 233, 99);"># -----------------------------------------------------------------------------
+</span><span class="token token" style="color: rgb(155, 233, 99);"># install.packages(c("tidyquant", "PortfolioAnalytics", "PerformanceAnalytics",
+</span><span class="token token" style="color: rgb(155, 233, 99);">#                    "ROI", "ROI.plugin.quadprog", "DEoptim",
+</span><span class="token token" style="color: rgb(155, 233, 99);">#                    "patchwork", "gridExtra", "tidyverse"))
+</span><span class="token token" style="color: rgb(155, 233, 99);">
+</span><span class="token token" style="color: rgb(155, 233, 99);">library(tidyquant)
+</span><span class="token token" style="color: rgb(155, 233, 99);">library(PortfolioAnalytics)
+</span><span class="token token" style="color: rgb(155, 233, 99);">library(PerformanceAnalytics)
+</span><span class="token token" style="color: rgb(155, 233, 99);">library(ROI)
+</span><span class="token token" style="color: rgb(155, 233, 99);">library(ROI.plugin.quadprog)
+</span><span class="token token" style="color: rgb(155, 233, 99);">library(DEoptim)
+</span><span class="token token" style="color: rgb(155, 233, 99);">library(patchwork)
+</span><span class="token token" style="color: rgb(155, 233, 99);">library(gridExtra)
+</span><span class="token token" style="color: rgb(155, 233, 99);">library(grid)
+</span><span class="token token" style="color: rgb(155, 233, 99);">library(tidyverse)
+</span><span class="token token" style="color: rgb(155, 233, 99);">library(xts)
+</span><span class="token token" style="color: rgb(155, 233, 99);">library(zoo)
+</span><span class="token token" style="color: rgb(155, 233, 99);">
+</span><span class="token token" style="color: rgb(155, 233, 99);">
+</span><span class="token token" style="color: rgb(155, 233, 99);"># -----------------------------------------------------------------------------
+</span><span class="token token" style="color: rgb(155, 233, 99);"># 1. DESCARGA DE DATOS
+</span><span class="token token" style="color: rgb(155, 233, 99);"># -----------------------------------------------------------------------------
+</span><span class="token token" style="color: rgb(155, 233, 99);">
+</span><span class="token token" style="color: rgb(155, 233, 99);"># ADRs en NYSE/NASDAQ — precios en USD
+</span><span class="token token" style="color: rgb(155, 233, 99);"># LOMA cotiza como "LOMA" en NYSE
+</span><span class="token token" style="color: rgb(155, 233, 99);"># PAM = Pampa Energia ADR
+</span><span class="token token" style="color: rgb(155, 233, 99);">tickers_adr &lt;- c("YPF", "LOMA", "GGAL", "PAM", "MELI")
+</span><span class="token token" style="color: rgb(155, 233, 99);">
+</span><span class="token token" style="color: rgb(155, 233, 99);">fecha_inicio &lt;- Sys.Date() - 3 * 365
+</span><span class="token token" style="color: rgb(155, 233, 99);">fecha_fin    &lt;- Sys.Date()
+</span><span class="token token" style="color: rgb(155, 233, 99);">
+</span><span class="token token" style="color: rgb(155, 233, 99);">precios_raw &lt;- tq_get(
+</span><span class="token token" style="color: rgb(155, 233, 99);">  tickers_adr,
+</span><span class="token token" style="color: rgb(155, 233, 99);">  from = fecha_inicio,
+</span><span class="token token" style="color: rgb(155, 233, 99);">  to   = fecha_fin,
+</span><span class="token token" style="color: rgb(155, 233, 99);">  get  = "stock.prices"
+</span><span class="token token" style="color: rgb(155, 233, 99);">)
+</span><span class="token token" style="color: rgb(155, 233, 99);">
+</span><span class="token token" style="color: rgb(155, 233, 99);"># Merval en ARS — lo dolarizamos dividiendo por tipo de cambio
+</span><span class="token token" style="color: rgb(155, 233, 99);"># Tipo de cambio de referencia: 1 USD = 1500 ARS
+</span><span class="token token" style="color: rgb(155, 233, 99);"># Ajustar si el tipo de cambio vario significativamente
+</span><span class="token token" style="color: rgb(155, 233, 99);">TC_USD_ARS  &lt;- 1500
+</span><span class="token token" style="color: rgb(155, 233, 99);">
+</span><span class="token token" style="color: rgb(155, 233, 99);">merval_raw &lt;- tq_get(
+</span><span class="token token" style="color: rgb(155, 233, 99);">  "^MERV",
+</span><span class="token token" style="color: rgb(155, 233, 99);">  from = fecha_inicio,
+</span><span class="token token" style="color: rgb(155, 233, 99);">  to   = fecha_fin,
+</span><span class="token token" style="color: rgb(155, 233, 99);">  get  = "stock.prices"
+</span><span class="token token" style="color: rgb(155, 233, 99);">)
+</span><span class="token token" style="color: rgb(155, 233, 99);">
+</span><span class="token token" style="color: rgb(155, 233, 99);">cat("\nResumen de datos ADRs descargados:\n")
+</span><span class="token token" style="color: rgb(155, 233, 99);">precios_raw %&gt;%
+</span><span class="token token" style="color: rgb(155, 233, 99);">  group_by(symbol) %&gt;%
+</span><span class="token token" style="color: rgb(155, 233, 99);">  summarise(
+</span><span class="token token" style="color: rgb(155, 233, 99);">    desde         = min(date),
+</span><span class="token token" style="color: rgb(155, 233, 99);">    hasta         = max(date),
+</span><span class="token token" style="color: rgb(155, 233, 99);">    n_obs         = n(),
+</span><span class="token token" style="color: rgb(155, 233, 99);">    precio_actual = last(adjusted)
+</span><span class="token token" style="color: rgb(155, 233, 99);">  ) %&gt;%
+</span><span class="token token" style="color: rgb(155, 233, 99);">  print()
+</span><span class="token token" style="color: rgb(155, 233, 99);">
+</span><span class="token token" style="color: rgb(155, 233, 99);">
+</span><span class="token token" style="color: rgb(155, 233, 99);"># -----------------------------------------------------------------------------
+</span><span class="token token" style="color: rgb(155, 233, 99);"># 2. RETORNOS LOGARITMICOS DIARIOS
+</span><span class="token token" style="color: rgb(155, 233, 99);"># -----------------------------------------------------------------------------
+</span><span class="token token" style="color: rgb(155, 233, 99);"># Usamos retornos log (aditivos en el tiempo, simetricos, numericamente
+</span><span class="token token" style="color: rgb(155, 233, 99);"># estables). Al estar en USD, no hay distorsion inflacionaria.
+</span><span class="token token" style="color: rgb(155, 233, 99);">
+</span><span class="token token" style="color: rgb(155, 233, 99);">retornos &lt;- precios_raw %&gt;%
+</span><span class="token token" style="color: rgb(155, 233, 99);">  group_by(symbol) %&gt;%
+</span><span class="token token" style="color: rgb(155, 233, 99);">  tq_transmute(
+</span><span class="token token" style="color: rgb(155, 233, 99);">    select     = adjusted,
+</span><span class="token token" style="color: rgb(155, 233, 99);">    mutate_fun = periodReturn,
+</span><span class="token token" style="color: rgb(155, 233, 99);">    period     = "daily",
+</span><span class="token token" style="color: rgb(155, 233, 99);">    type       = "log",
+</span><span class="token token" style="color: rgb(155, 233, 99);">    col_rename = "retorno"
+</span><span class="token token" style="color: rgb(155, 233, 99);">  ) %&gt;%
+</span><span class="token token" style="color: rgb(155, 233, 99);">  ungroup()
+</span><span class="token token" style="color: rgb(155, 233, 99);">
+</span><span class="token token" style="color: rgb(155, 233, 99);">retornos_wide &lt;- retornos %&gt;%
+</span><span class="token token" style="color: rgb(155, 233, 99);">  pivot_wider(names_from = symbol, values_from = retorno) %&gt;%
+</span><span class="token token" style="color: rgb(155, 233, 99);">  drop_na()
+</span><span class="token token" style="color: rgb(155, 233, 99);">
+</span><span class="token token" style="color: rgb(155, 233, 99);">retornos_xts &lt;- xts(
+</span><span class="token token" style="color: rgb(155, 233, 99);">  retornos_wide %&gt;% select(-date),
+</span><span class="token token" style="color: rgb(155, 233, 99);">  order.by = retornos_wide$date
+</span><span class="token token" style="color: rgb(155, 233, 99);">)
+</span><span class="token token" style="color: rgb(155, 233, 99);">
+</span><span class="token token" style="color: rgb(155, 233, 99);"># Retornos del Merval dolarizado
+</span><span class="token token" style="color: rgb(155, 233, 99);"># Al dolarizar con TC fijo, los retornos diarios del Merval en USD
+</span><span class="token token" style="color: rgb(155, 233, 99);"># son aproximadamente iguales a los retornos en ARS (el TC fijo cancela).
+</span><span class="token token" style="color: rgb(155, 233, 99);"># Para mayor precision, usar una serie de TC diaria.
+</span><span class="token token" style="color: rgb(155, 233, 99);"># Con TC fijo de referencia, esto es una aproximacion valida para presentacion.
+</span><span class="token token" style="color: rgb(155, 233, 99);">ret_merval &lt;- merval_raw %&gt;%
+</span><span class="token token" style="color: rgb(155, 233, 99);">  mutate(adjusted_usd = adjusted / TC_USD_ARS) %&gt;%
+</span><span class="token token" style="color: rgb(155, 233, 99);">  tq_transmute(
+</span><span class="token token" style="color: rgb(155, 233, 99);">    select     = adjusted,
+</span><span class="token token" style="color: rgb(155, 233, 99);">    mutate_fun = periodReturn,
+</span><span class="token token" style="color: rgb(155, 233, 99);">    period     = "daily",
+</span><span class="token token" style="color: rgb(155, 233, 99);">    type       = "log",
+</span><span class="token token" style="color: rgb(155, 233, 99);">    col_rename = "Merval_USD"
+</span><span class="token token" style="color: rgb(155, 233, 99);">  )
+</span><span class="token token" style="color: rgb(155, 233, 99);">
+</span><span class="token token" style="color: rgb(155, 233, 99);">ret_merval_xts &lt;- xts(ret_merval$Merval_USD, order.by = ret_merval$date)
+</span><span class="token token" style="color: rgb(155, 233, 99);">
+</span><span class="token token" style="color: rgb(155, 233, 99);">cat("\nDimensiones de la matriz de retornos ADR:", dim(retornos_xts), "\n")
+</span><span class="token token" style="color: rgb(155, 233, 99);">
+</span><span class="token token" style="color: rgb(155, 233, 99);">
+</span><span class="token token" style="color: rgb(155, 233, 99);"># -----------------------------------------------------------------------------
+</span><span class="token token" style="color: rgb(155, 233, 99);"># 3. ESTADISTICAS DESCRIPTIVAS
+</span><span class="token token" style="color: rgb(155, 233, 99);"># -----------------------------------------------------------------------------
+</span><span class="token token" style="color: rgb(155, 233, 99);">cat("\n=== ESTADISTICAS DESCRIPTIVAS (USD) ===\n")
+</span><span class="token token" style="color: rgb(155, 233, 99);">
+</span><span class="token token" style="color: rgb(155, 233, 99);">stats_tabla &lt;- data.frame(
+</span><span class="token token" style="color: rgb(155, 233, 99);">  Ticker        = colnames(retornos_xts),
+</span><span class="token token" style="color: rgb(155, 233, 99);">  Retorno_Anual = round(colMeans(retornos_xts) * 252 * 100, 2),
+</span><span class="token token" style="color: rgb(155, 233, 99);">  Volatilidad_A = round(apply(retornos_xts, 2, sd) * sqrt(252) * 100, 2),
+</span><span class="token token" style="color: rgb(155, 233, 99);">  Sharpe_Indiv  = round((colMeans(retornos_xts) * 252) /
+</span><span class="token token" style="color: rgb(155, 233, 99);">                          (apply(retornos_xts, 2, sd) * sqrt(252)), 3)
+</span><span class="token token" style="color: rgb(155, 233, 99);">)
+</span><span class="token token" style="color: rgb(155, 233, 99);">print(stats_tabla)
+</span><span class="token token" style="color: rgb(155, 233, 99);">
+</span><span class="token token" style="color: rgb(155, 233, 99);">cat("\n=== MATRIZ DE CORRELACION ===\n")
+</span><span class="token token" style="color: rgb(155, 233, 99);">cor_matrix &lt;- cor(retornos_xts)
+</span><span class="token token" style="color: rgb(155, 233, 99);">print(round(cor_matrix, 3))
+</span><span class="token token" style="color: rgb(155, 233, 99);">
+</span><span class="token token" style="color: rgb(155, 233, 99);">
+</span><span class="token token" style="color: rgb(155, 233, 99);"># -----------------------------------------------------------------------------
+</span><span class="token token" style="color: rgb(155, 233, 99);"># 4. ESPECIFICACION DEL PORTAFOLIO
+</span><span class="token token" style="color: rgb(155, 233, 99);"># -----------------------------------------------------------------------------
+</span><span class="token token" style="color: rgb(155, 233, 99);">
+</span><span class="token token" style="color: rgb(155, 233, 99);"># Tasa libre de riesgo en USD
+</span><span class="token token" style="color: rgb(155, 233, 99);"># Referencia: T-Bill 3 meses USA (~5% TNA en 2024, bajando en 2025-2026)
+</span><span class="token token" style="color: rgb(155, 233, 99);"># Fuente: https://fred.stlouisfed.org/series/DTB3
+</span><span class="token token" style="color: rgb(155, 233, 99);">tasa_rf_anual  &lt;- 0.05
+</span><span class="token token" style="color: rgb(155, 233, 99);">tasa_rf_diaria &lt;- tasa_rf_anual / 252
+</span><span class="token token" style="color: rgb(155, 233, 99);">
+</span><span class="token token" style="color: rgb(155, 233, 99);">port_spec &lt;- portfolio.spec(assets = colnames(retornos_xts))
+</span><span class="token token" style="color: rgb(155, 233, 99);">
+</span><span class="token token" style="color: rgb(155, 233, 99);">port_spec &lt;- add.constraint(port_spec, type = "full_investment") # sum(w) = 1
+</span><span class="token token" style="color: rgb(155, 233, 99);">port_spec &lt;- add.constraint(port_spec, type = "long_only")       # w &gt;= 0
+</span><span class="token token" style="color: rgb(155, 233, 99);">port_spec &lt;- add.constraint(
+</span><span class="token token" style="color: rgb(155, 233, 99);">  port_spec,
+</span><span class="token token" style="color: rgb(155, 233, 99);">  type = "box",
+</span><span class="token token" style="color: rgb(155, 233, 99);">  min  = 0.05,   # minimo 5% por activo
+</span><span class="token token" style="color: rgb(155, 233, 99);">  max  = 0.40    # maximo 40% por activo
+</span><span class="token token" style="color: rgb(155, 233, 99);">)
+</span><span class="token token" style="color: rgb(155, 233, 99);">
+</span><span class="token token" style="color: rgb(155, 233, 99);">port_spec &lt;- add.objective(port_spec, type = "return", name = "mean")
+</span><span class="token token" style="color: rgb(155, 233, 99);">port_spec &lt;- add.objective(port_spec, type = "risk",   name = "StdDev")
+</span><span class="token token" style="color: rgb(155, 233, 99);">
+</span><span class="token token" style="color: rgb(155, 233, 99);">
+</span><span class="token token" style="color: rgb(155, 233, 99);"># -----------------------------------------------------------------------------
+</span><span class="token token" style="color: rgb(155, 233, 99);"># 5. OPTIMIZACION
+</span><span class="token token" style="color: rgb(155, 233, 99);"># -----------------------------------------------------------------------------
+</span><span class="token token" style="color: rgb(155, 233, 99);">
+</span><span class="token token" style="color: rgb(155, 233, 99);"># 5A. ESTATICA: un solo set de pesos sobre toda la historia (in-sample)
+</span><span class="token token" style="color: rgb(155, 233, 99);"># Referencia teorica: que hubiera dado el modelo conociendo toda la historia.
+</span><span class="token token" style="color: rgb(155, 233, 99);">set.seed(42)
+</span><span class="token token" style="color: rgb(155, 233, 99);">opt_estatico &lt;- optimize.portfolio(
+</span><span class="token token" style="color: rgb(155, 233, 99);">  R            = retornos_xts,
+</span><span class="token token" style="color: rgb(155, 233, 99);">  portfolio    = port_spec,
+</span><span class="token token" style="color: rgb(155, 233, 99);">  optimize_fun = "ROI",
+</span><span class="token token" style="color: rgb(155, 233, 99);">  maxSR        = TRUE
+</span><span class="token token" style="color: rgb(155, 233, 99);">)
+</span><span class="token token" style="color: rgb(155, 233, 99);">
+</span><span class="token token" style="color: rgb(155, 233, 99);">pesos_optimos &lt;- extractWeights(opt_estatico)
+</span><span class="token token" style="color: rgb(155, 233, 99);">cat("\n=== PESOS OPTIMOS (Maximo Sharpe - in-sample) ===\n")
+</span><span class="token token" style="color: rgb(155, 233, 99);">print(round(pesos_optimos, 4))
+</span><span class="token token" style="color: rgb(155, 233, 99);">
+</span><span class="token token" style="color: rgb(155, 233, 99);">
+</span><span class="token token" style="color: rgb(155, 233, 99);"># 5B. ROLLING: pesos dinamicos con recalibracion trimestral (out-of-sample)
+</span><span class="token token" style="color: rgb(155, 233, 99);"># Calibra con los 126 dias anteriores, aplica al trimestre siguiente.
+</span><span class="token token" style="color: rgb(155, 233, 99);"># Nunca usa datos futuros — backtest honesto.
+</span><span class="token token" style="color: rgb(155, 233, 99);">#
+</span><span class="token token" style="color: rgb(155, 233, 99);"># |--- 126 dias calentamiento ---|--- Q1 ---|--- Q2 ---|--- Q3 ---|
+</span><span class="token token" style="color: rgb(155, 233, 99);">#                                 ^          ^          ^
+</span><span class="token token" style="color: rgb(155, 233, 99);">#                           calibra con  calibra con  calibra con
+</span><span class="token token" style="color: rgb(155, 233, 99);">#                           dias 1-126   dias 64-190  dias 127-253
+</span><span class="token token" style="color: rgb(155, 233, 99);">set.seed(42)
+</span><span class="token token" style="color: rgb(155, 233, 99);">opt_rolling &lt;- optimize.portfolio.rebalancing(
+</span><span class="token token" style="color: rgb(155, 233, 99);">  R               = retornos_xts,
+</span><span class="token token" style="color: rgb(155, 233, 99);">  portfolio       = port_spec,
+</span><span class="token token" style="color: rgb(155, 233, 99);">  optimize_fun    = "ROI",
+</span><span class="token token" style="color: rgb(155, 233, 99);">  rebalance_on    = "quarters",
+</span><span class="token token" style="color: rgb(155, 233, 99);">  training_period = 126,
+</span><span class="token token" style="color: rgb(155, 233, 99);">  rolling_window  = 126,
+</span><span class="token token" style="color: rgb(155, 233, 99);">  maxSR           = TRUE
+</span><span class="token token" style="color: rgb(155, 233, 99);">)
+</span><span class="token token" style="color: rgb(155, 233, 99);">
+</span><span class="token token" style="color: rgb(155, 233, 99);">pesos_rolling &lt;- extractWeights(opt_rolling)
+</span><span class="token token" style="color: rgb(155, 233, 99);">cat("\n=== PESOS POR PERIODO DE RECALIBRACION ===\n")
+</span><span class="token token" style="color: rgb(155, 233, 99);">print(round(pesos_rolling, 3))
+</span><span class="token token" style="color: rgb(155, 233, 99);">
+</span><span class="token token" style="color: rgb(155, 233, 99);">
+</span><span class="token token" style="color: rgb(155, 233, 99);"># -----------------------------------------------------------------------------
+</span><span class="token token" style="color: rgb(155, 233, 99);"># 6. RETORNOS DEL PORTAFOLIO
+</span><span class="token token" style="color: rgb(155, 233, 99);"># -----------------------------------------------------------------------------
+</span><span class="token token" style="color: rgb(155, 233, 99);">
+</span><span class="token token" style="color: rgb(155, 233, 99);">ret_insample &lt;- Return.portfolio(
+</span><span class="token token" style="color: rgb(155, 233, 99);">  R       = retornos_xts,
+</span><span class="token token" style="color: rgb(155, 233, 99);">  weights = pesos_optimos
+</span><span class="token token" style="color: rgb(155, 233, 99);">)
+</span><span class="token token" style="color: rgb(155, 233, 99);">colnames(ret_insample) &lt;- "Portafolio (in-sample)"
+</span><span class="token token" style="color: rgb(155, 233, 99);">
+</span><span class="token token" style="color: rgb(155, 233, 99);">ret_oos &lt;- Return.portfolio(
+</span><span class="token token" style="color: rgb(155, 233, 99);">  R       = retornos_xts,
+</span><span class="token token" style="color: rgb(155, 233, 99);">  weights = pesos_rolling
+</span><span class="token token" style="color: rgb(155, 233, 99);">)
+</span><span class="token token" style="color: rgb(155, 233, 99);">colnames(ret_oos) &lt;- "Portafolio (out-of-sample)"
+</span><span class="token token" style="color: rgb(155, 233, 99);">
+</span><span class="token token" style="color: rgb(155, 233, 99);"># Alinear Merval con el periodo del portafolio rolling
+</span><span class="token token" style="color: rgb(155, 233, 99);">ret_merval_alin &lt;- merge(ret_oos, ret_merval_xts, join = "left")[ , 2]
+</span><span class="token token" style="color: rgb(155, 233, 99);">colnames(ret_merval_alin) &lt;- "Merval (USD)"
+</span><span class="token token" style="color: rgb(155, 233, 99);">
+</span><span class="token token" style="color: rgb(155, 233, 99);">
+</span><span class="token token" style="color: rgb(155, 233, 99);"># -----------------------------------------------------------------------------
+</span><span class="token token" style="color: rgb(155, 233, 99);"># 7. METRICAS DE RIESGO
+</span><span class="token token" style="color: rgb(155, 233, 99);"># -----------------------------------------------------------------------------
+</span><span class="token token" style="color: rgb(155, 233, 99);">
+</span><span class="token token" style="color: rgb(155, 233, 99);">calcular_metricas &lt;- function(ret, rf_diaria) {
+</span><span class="token token" style="color: rgb(155, 233, 99);">  list(
+</span><span class="token token" style="color: rgb(155, 233, 99);">    retorno = round(Return.annualized(ret) * 100, 1),
+</span><span class="token token" style="color: rgb(155, 233, 99);">    vol     = round(StdDev.annualized(ret) * 100, 1),
+</span><span class="token token" style="color: rgb(155, 233, 99);">    sharpe  = round(SharpeRatio.annualized(ret, Rf = rf_diaria), 2),
+</span><span class="token token" style="color: rgb(155, 233, 99);">    mdd     = round(maxDrawdown(ret) * 100, 1),
+</span><span class="token token" style="color: rgb(155, 233, 99);">    cvar    = round(CVaR(ret, p = 0.95) * 100, 2),
+</span><span class="token token" style="color: rgb(155, 233, 99);">    calmar  = round(as.numeric(Return.annualized(ret)) /
+</span><span class="token token" style="color: rgb(155, 233, 99);">                      as.numeric(maxDrawdown(ret)), 2)
+</span><span class="token token" style="color: rgb(155, 233, 99);">  )
+</span><span class="token token" style="color: rgb(155, 233, 99);">}
+</span><span class="token token" style="color: rgb(155, 233, 99);">
+</span><span class="token token" style="color: rgb(155, 233, 99);">m_is  &lt;- calcular_metricas(ret_insample,    tasa_rf_diaria)
+</span><span class="token token" style="color: rgb(155, 233, 99);">m_oos &lt;- calcular_metricas(ret_oos,         tasa_rf_diaria)
+</span><span class="token token" style="color: rgb(155, 233, 99);">m_mrv &lt;- calcular_metricas(ret_merval_alin, tasa_rf_diaria)
+</span><span class="token token" style="color: rgb(155, 233, 99);">
+</span><span class="token token" style="color: rgb(155, 233, 99);">cat("\n=== METRICAS COMPARATIVAS (USD) ===\n")
+</span><span class="token token" style="color: rgb(155, 233, 99);">metricas_df &lt;- data.frame(
+</span><span class="token token" style="color: rgb(155, 233, 99);">  Metrica = c("Retorno anualizado", "Volatilidad anual", "Sharpe Ratio",
+</span><span class="token token" style="color: rgb(155, 233, 99);">              "Maximum Drawdown", "CVaR 95% (diario)", "Calmar Ratio"),
+</span><span class="token token" style="color: rgb(155, 233, 99);">  `In-Sample`     = c(paste0(m_is$retorno,"%"), paste0(m_is$vol,"%"),
+</span><span class="token token" style="color: rgb(155, 233, 99);">                       m_is$sharpe, paste0(m_is$mdd,"%"),
+</span><span class="token token" style="color: rgb(155, 233, 99);">                       paste0(m_is$cvar,"%"), m_is$calmar),
+</span><span class="token token" style="color: rgb(155, 233, 99);">  `Out-of-Sample` = c(paste0(m_oos$retorno,"%"), paste0(m_oos$vol,"%"),
+</span><span class="token token" style="color: rgb(155, 233, 99);">                       m_oos$sharpe, paste0(m_oos$mdd,"%"),
+</span><span class="token token" style="color: rgb(155, 233, 99);">                       paste0(m_oos$cvar,"%"), m_oos$calmar),
+</span><span class="token token" style="color: rgb(155, 233, 99);">  `Merval (USD)`  = c(paste0(m_mrv$retorno,"%"), paste0(m_mrv$vol,"%"),
+</span><span class="token token" style="color: rgb(155, 233, 99);">                       m_mrv$sharpe, paste0(m_mrv$mdd,"%"),
+</span><span class="token token" style="color: rgb(155, 233, 99);">                       paste0(m_mrv$cvar,"%"), m_mrv$calmar),
+</span><span class="token token" style="color: rgb(155, 233, 99);">  check.names = FALSE
+</span><span class="token token" style="color: rgb(155, 233, 99);">)
+</span><span class="token token" style="color: rgb(155, 233, 99);">print(metricas_df)
+</span><span class="token token" style="color: rgb(155, 233, 99);">
+</span><span class="token token" style="color: rgb(155, 233, 99);">
+</span><span class="token token" style="color: rgb(155, 233, 99);"># -----------------------------------------------------------------------------
+</span><span class="token token" style="color: rgb(155, 233, 99);"># 8. GRAFICOS
+</span><span class="token token" style="color: rgb(155, 233, 99);"># -----------------------------------------------------------------------------
+</span><span class="token token" style="color: rgb(155, 233, 99);">
+</span><span class="token token" style="color: rgb(155, 233, 99);">tema_diapo &lt;- theme_minimal(base_size = 10) +
+</span><span class="token token" style="color: rgb(155, 233, 99);">  theme(
+</span><span class="token token" style="color: rgb(155, 233, 99);">    plot.title      = element_text(size = 10, face = "bold", color = "#1B4F72"),
+</span><span class="token token" style="color: rgb(155, 233, 99);">    plot.subtitle   = element_text(size = 8, color = "#555555"),
+</span><span class="token token" style="color: rgb(155, 233, 99);">    plot.caption    = element_text(size = 7, color = "#999999"),
+</span><span class="token token" style="color: rgb(155, 233, 99);">    plot.margin     = margin(6, 8, 6, 8),
+</span><span class="token token" style="color: rgb(155, 233, 99);">    legend.position = "bottom",
+</span><span class="token token" style="color: rgb(155, 233, 99);">    legend.text     = element_text(size = 7)
+</span><span class="token token" style="color: rgb(155, 233, 99);">  )
+</span><span class="token token" style="color: rgb(155, 233, 99);">
+</span><span class="token token" style="color: rgb(155, 233, 99);"># 8A. Pesos optimos (in-sample)
+</span><span class="token token" style="color: rgb(155, 233, 99);">pesos_df_simple &lt;- data.frame(
+</span><span class="token token" style="color: rgb(155, 233, 99);">  ticker = names(pesos_optimos),
+</span><span class="token token" style="color: rgb(155, 233, 99);">  peso   = as.numeric(pesos_optimos)
+</span><span class="token token" style="color: rgb(155, 233, 99);">)
+</span><span class="token token" style="color: rgb(155, 233, 99);">
+</span><span class="token token" style="color: rgb(155, 233, 99);">p_barras &lt;- ggplot(pesos_df_simple,
+</span><span class="token token" style="color: rgb(155, 233, 99);">                   aes(x = reorder(ticker, -peso), y = peso, fill = ticker)) +
+</span><span class="token token" style="color: rgb(155, 233, 99);">  geom_col(width = 0.6, show.legend = FALSE) +
+</span><span class="token token" style="color: rgb(155, 233, 99);">  geom_text(aes(label = scales::percent(peso, accuracy = 0.1)),
+</span><span class="token token" style="color: rgb(155, 233, 99);">            vjust = -0.4, size = 2.8, fontface = "bold") +
+</span><span class="token token" style="color: rgb(155, 233, 99);">  scale_y_continuous(labels = scales::percent, limits = c(0, 0.5)) +
+</span><span class="token token" style="color: rgb(155, 233, 99);">  scale_fill_brewer(palette = "Blues", direction = -1) +
+</span><span class="token token" style="color: rgb(155, 233, 99);">  labs(title    = "Pesos optimos (in-sample)",
+</span><span class="token token" style="color: rgb(155, 233, 99);">       subtitle = "Maximo Sharpe | min 5%, max 40% | USD",
+</span><span class="token token" style="color: rgb(155, 233, 99);">       x = NULL, y = NULL) +
+</span><span class="token token" style="color: rgb(155, 233, 99);">  tema_diapo
+</span><span class="token token" style="color: rgb(155, 233, 99);">
+</span><span class="token token" style="color: rgb(155, 233, 99);">
+</span><span class="token token" style="color: rgb(155, 233, 99);"># 8B. Evolucion de pesos rolling
+</span><span class="token token" style="color: rgb(155, 233, 99);">pesos_rolling_df &lt;- as.data.frame(pesos_rolling) %&gt;%
+</span><span class="token token" style="color: rgb(155, 233, 99);">  rownames_to_column("fecha") %&gt;%
+</span><span class="token token" style="color: rgb(155, 233, 99);">  mutate(fecha = as.Date(as.yearmon(fecha))) %&gt;%
+</span><span class="token token" style="color: rgb(155, 233, 99);">  pivot_longer(-fecha, names_to = "ticker", values_to = "peso")
+</span><span class="token token" style="color: rgb(155, 233, 99);">
+</span><span class="token token" style="color: rgb(155, 233, 99);">p_evolucion &lt;- ggplot(pesos_rolling_df,
+</span><span class="token token" style="color: rgb(155, 233, 99);">                      aes(x = fecha, y = peso, color = ticker)) +
+</span><span class="token token" style="color: rgb(155, 233, 99);">  geom_line(linewidth = 0.9) +
+</span><span class="token token" style="color: rgb(155, 233, 99);">  geom_point(size = 1.8) +
+</span><span class="token token" style="color: rgb(155, 233, 99);">  scale_y_continuous(labels = scales::percent) +
+</span><span class="token token" style="color: rgb(155, 233, 99);">  labs(title    = "Evolucion de pesos (out-of-sample)",
+</span><span class="token token" style="color: rgb(155, 233, 99);">       subtitle = "Recalibracion trimestral | Ventana 126 dias | USD",
+</span><span class="token token" style="color: rgb(155, 233, 99);">       x = NULL, y = NULL, color = NULL) +
+</span><span class="token token" style="color: rgb(155, 233, 99);">  tema_diapo
+</span><span class="token token" style="color: rgb(155, 233, 99);">
+</span><span class="token token" style="color: rgb(155, 233, 99);">
+</span><span class="token token" style="color: rgb(155, 233, 99);"># 8C. Retorno acumulado: portafolio OOS vs Merval USD
+</span><span class="token token" style="color: rgb(155, 233, 99);">ret_comparado &lt;- merge(ret_oos, ret_merval_alin, join = "inner")
+</span><span class="token token" style="color: rgb(155, 233, 99);">
+</span><span class="token token" style="color: rgb(155, 233, 99);">ret_acum_df &lt;- as.data.frame(cumprod(1 + ret_comparado) - 1) %&gt;%
+</span><span class="token token" style="color: rgb(155, 233, 99);">  rownames_to_column("fecha") %&gt;%
+</span><span class="token token" style="color: rgb(155, 233, 99);">  mutate(fecha = as.Date(fecha)) %&gt;%
+</span><span class="token token" style="color: rgb(155, 233, 99);">  pivot_longer(-fecha, names_to = "serie", values_to = "retorno_acum")
+</span><span class="token token" style="color: rgb(155, 233, 99);">
+</span><span class="token token" style="color: rgb(155, 233, 99);">p_acumulado &lt;- ggplot(ret_acum_df,
+</span><span class="token token" style="color: rgb(155, 233, 99);">                      aes(x = fecha, y = retorno_acum, color = serie)) +
+</span><span class="token token" style="color: rgb(155, 233, 99);">  geom_line(linewidth = 0.9) +
+</span><span class="token token" style="color: rgb(155, 233, 99);">  scale_y_continuous(labels = scales::percent) +
+</span><span class="token token" style="color: rgb(155, 233, 99);">  scale_color_manual(
+</span><span class="token token" style="color: rgb(155, 233, 99);">    values = c("Portafolio (out-of-sample)" = "steelblue",
+</span><span class="token token" style="color: rgb(155, 233, 99);">               "Merval (USD)"               = "firebrick")
+</span><span class="token token" style="color: rgb(155, 233, 99);">  ) +
+</span><span class="token token" style="color: rgb(155, 233, 99);">  labs(title    = "Retorno acumulado: Portafolio vs Merval (USD)",
+</span><span class="token token" style="color: rgb(155, 233, 99);">       subtitle = "Out-of-sample | Merval dolarizado a 1 USD = 1500 ARS",
+</span><span class="token token" style="color: rgb(155, 233, 99);">       x = NULL, y = NULL, color = NULL) +
+</span><span class="token token" style="color: rgb(155, 233, 99);">  tema_diapo
+</span><span class="token token" style="color: rgb(155, 233, 99);">
+</span><span class="token token" style="color: rgb(155, 233, 99);">
+</span><span class="token token" style="color: rgb(155, 233, 99);"># 8D. Tabla de metricas
+</span><span class="token token" style="color: rgb(155, 233, 99);">tabla_grob &lt;- tableGrob(
+</span><span class="token token" style="color: rgb(155, 233, 99);">  metricas_df,
+</span><span class="token token" style="color: rgb(155, 233, 99);">  rows  = NULL,
+</span><span class="token token" style="color: rgb(155, 233, 99);">  theme = ttheme_minimal(
+</span><span class="token token" style="color: rgb(155, 233, 99);">    colhead = list(
+</span><span class="token token" style="color: rgb(155, 233, 99);">      fg_params = list(fontface = "bold", fontsize = 9, col = "white"),
+</span><span class="token token" style="color: rgb(155, 233, 99);">      bg_params = list(fill = "#1B4F72", col = NA)
+</span><span class="token token" style="color: rgb(155, 233, 99);">    ),
+</span><span class="token token" style="color: rgb(155, 233, 99);">    core = list(
+</span><span class="token token" style="color: rgb(155, 233, 99);">      fg_params = list(fontsize = 8.5),
+</span><span class="token token" style="color: rgb(155, 233, 99);">      bg_params = list(fill = c("grey97", "white"), col = "grey85")
+</span><span class="token token" style="color: rgb(155, 233, 99);">    )
+</span><span class="token token" style="color: rgb(155, 233, 99);">  )
+</span><span class="token token" style="color: rgb(155, 233, 99);">)
+</span><span class="token token" style="color: rgb(155, 233, 99);">
+</span><span class="token token" style="color: rgb(155, 233, 99);">
+</span><span class="token token" style="color: rgb(155, 233, 99);"># 8E. Leyenda: como interpretar in-sample vs out-of-sample
+</span><span class="token token" style="color: rgb(155, 233, 99);">leyenda_texto &lt;- paste0(
+</span><span class="token token" style="color: rgb(155, 233, 99);">  "Como leer esta tabla:\n\n",
+</span><span class="token token" style="color: rgb(155, 233, 99);">  "IN-SAMPLE: el modelo se optimiza y evalua con los MISMOS datos.\n",
+</span><span class="token token" style="color: rgb(155, 233, 99);">  "Sobreestima el rendimiento real — el modelo ya 'vio' esa historia.\n",
+</span><span class="token token" style="color: rgb(155, 233, 99);">  "Util como techo teorico del rendimiento alcanzable.\n\n",
+</span><span class="token token" style="color: rgb(155, 233, 99);">  "OUT-OF-SAMPLE: calibra con datos del pasado y opera con datos\n",
+</span><span class="token token" style="color: rgb(155, 233, 99);">  "que nunca vio. Simula exactamente lo que ocurre en produccion.\n",
+</span><span class="token token" style="color: rgb(155, 233, 99);">  "Es el numero honesto — el que importa para decisiones reales.\n\n",
+</span><span class="token token" style="color: rgb(155, 233, 99);">  "OVERFITTING GAP: diferencia de Sharpe entre ambos.\n",
+</span><span class="token token" style="color: rgb(155, 233, 99);">  "Gap grande = modelo sobreajustado al ruido historico.\n\n",
+</span><span class="token token" style="color: rgb(155, 233, 99);">  "MERVAL (USD): benchmark dolarizado a 1500 ARS/USD.\n",
+</span><span class="token token" style="color: rgb(155, 233, 99);">  "Si el portafolio OOS supera al Merval, el modelo agrega valor\n",
+</span><span class="token token" style="color: rgb(155, 233, 99);">  "sobre invertir pasivamente en el indice local."
+</span><span class="token token" style="color: rgb(155, 233, 99);">)
+</span><span class="token token" style="color: rgb(155, 233, 99);">
+</span><span class="token token" style="color: rgb(155, 233, 99);">p_leyenda &lt;- ggplot() +
+</span><span class="token token" style="color: rgb(155, 233, 99);">  annotate("text",
+</span><span class="token token" style="color: rgb(155, 233, 99);">           x = 0.02, y = 0.97,
+</span><span class="token token" style="color: rgb(155, 233, 99);">           label  = leyenda_texto,
+</span><span class="token token" style="color: rgb(155, 233, 99);">           hjust  = 0, vjust = 1,
+</span><span class="token token" style="color: rgb(155, 233, 99);">           size   = 2.6,
+</span><span class="token token" style="color: rgb(155, 233, 99);">           color  = "#333333",
+</span><span class="token token" style="color: rgb(155, 233, 99);">           family = "sans") +
+</span><span class="token token" style="color: rgb(155, 233, 99);">  xlim(0, 1) + ylim(0, 1) +
+</span><span class="token token" style="color: rgb(155, 233, 99);">  labs(title = "Guia de interpretacion") +
+</span><span class="token token" style="color: rgb(155, 233, 99);">  theme_void() +
+</span><span class="token token" style="color: rgb(155, 233, 99);">  theme(
+</span><span class="token token" style="color: rgb(155, 233, 99);">    plot.title      = element_text(size = 9, face = "bold", color = "#1B4F72",
+</span><span class="token token" style="color: rgb(155, 233, 99);">                                   margin = margin(b = 4)),
+</span><span class="token token" style="color: rgb(155, 233, 99);">    plot.background = element_rect(fill = "#F0F4F8", color = "#BBCCDD",
+</span><span class="token token" style="color: rgb(155, 233, 99);">                                   linewidth = 0.4),
+</span><span class="token token" style="color: rgb(155, 233, 99);">    plot.margin     = margin(8, 10, 8, 10)
+</span><span class="token token" style="color: rgb(155, 233, 99);">  )
+</span><span class="token token" style="color: rgb(155, 233, 99);">
+</span><span class="token token" style="color: rgb(155, 233, 99);">
+</span><span class="token token" style="color: rgb(155, 233, 99);"># 8F. Advertencias
+</span><span class="token token" style="color: rgb(155, 233, 99);">advertencias_texto &lt;- paste0(
+</span><span class="token token" style="color: rgb(155, 233, 99);">  "* Precios en USD (ADRs NYSE/NASDAQ). Sin distorsion inflacionaria ARS.\n",
+</span><span class="token token" style="color: rgb(155, 233, 99);">  "* Tasa libre de riesgo: ", tasa_rf_anual * 100, "% TNA USD (T-Bill 3M referencia).\n",
+</span><span class="token token" style="color: rgb(155, 233, 99);">  "* Merval dolarizado con TC fijo 1500 ARS/USD — aproximacion.\n",
+</span><span class="token token" style="color: rgb(155, 233, 99);">  "  Para mayor precision usar serie de TC diaria del BCRA.\n",
+</span><span class="token token" style="color: rgb(155, 233, 99);">  "* LOMA ADR puede tener menor liquidez que otros tickers.\n",
+</span><span class="token token" style="color: rgb(155, 233, 99);">  "* YPFD (BYMA) != YPF (ADR): diferencia de precio por spread cambiario.\n",
+</span><span class="token token" style="color: rgb(155, 233, 99);">  "* Costos de transaccion no incluidos (comisiones ADR + FX)."
+</span><span class="token token" style="color: rgb(155, 233, 99);">)
+</span><span class="token token" style="color: rgb(155, 233, 99);">
+</span><span class="token token" style="color: rgb(155, 233, 99);">p_advertencias &lt;- ggplot() +
+</span><span class="token token" style="color: rgb(155, 233, 99);">  annotate("text",
+</span><span class="token token" style="color: rgb(155, 233, 99);">           x = 0.02, y = 0.92,
+</span><span class="token token" style="color: rgb(155, 233, 99);">           label  = advertencias_texto,
+</span><span class="token token" style="color: rgb(155, 233, 99);">           hjust  = 0, vjust = 1,
+</span><span class="token token" style="color: rgb(155, 233, 99);">           size   = 2.6,
+</span><span class="token token" style="color: rgb(155, 233, 99);">           color  = "#555555",
+</span><span class="token token" style="color: rgb(155, 233, 99);">           family = "sans") +
+</span><span class="token token" style="color: rgb(155, 233, 99);">  xlim(0, 1) + ylim(0, 1) +
+</span><span class="token token" style="color: rgb(155, 233, 99);">  labs(title = "Advertencias") +
+</span><span class="token token" style="color: rgb(155, 233, 99);">  theme_void() +
+</span><span class="token token" style="color: rgb(155, 233, 99);">  theme(
+</span><span class="token token" style="color: rgb(155, 233, 99);">    plot.title      = element_text(size = 9, face = "bold", color = "#922B21",
+</span><span class="token token" style="color: rgb(155, 233, 99);">                                   margin = margin(b = 4)),
+</span><span class="token token" style="color: rgb(155, 233, 99);">    plot.background = element_rect(fill = "#FDF2F0", color = "#E8C3BB",
+</span><span class="token token" style="color: rgb(155, 233, 99);">                                   linewidth = 0.4),
+</span><span class="token token" style="color: rgb(155, 233, 99);">    plot.margin     = margin(8, 10, 8, 10)
+</span><span class="token token" style="color: rgb(155, 233, 99);">  )
+</span><span class="token token" style="color: rgb(155, 233, 99);">
+</span><span class="token token" style="color: rgb(155, 233, 99);">
+</span><span class="token token" style="color: rgb(155, 233, 99);"># -----------------------------------------------------------------------------
+</span><span class="token token" style="color: rgb(155, 233, 99);"># 9. COMPOSICION FINAL Y EXPORTACION
+</span><span class="token token" style="color: rgb(155, 233, 99);"># -----------------------------------------------------------------------------
+</span><span class="token token" style="color: rgb(155, 233, 99);">
+</span><span class="token token" style="color: rgb(155, 233, 99);">layout &lt;- "
+</span><span class="token token" style="color: rgb(155, 233, 99);">AABBCC
+</span><span class="token token" style="color: rgb(155, 233, 99);">AABBCC
+</span><span class="token token" style="color: rgb(155, 233, 99);">DDDDEE
+</span><span class="token token" style="color: rgb(155, 233, 99);">DDDDFF
+</span><span class="token token" style="color: rgb(155, 233, 99);">"
+</span><span class="token token" style="color: rgb(155, 233, 99);">
+</span><span class="token token" style="color: rgb(155, 233, 99);">diapo &lt;- p_barras + p_evolucion + p_acumulado +
+</span><span class="token token" style="color: rgb(155, 233, 99);">  wrap_elements(full = tabla_grob) +
+</span><span class="token token" style="color: rgb(155, 233, 99);">  p_leyenda +
+</span><span class="token token" style="color: rgb(155, 233, 99);">  p_advertencias +
+</span><span class="token token" style="color: rgb(155, 233, 99);">  plot_layout(design = layout) +
+</span><span class="token token" style="color: rgb(155, 233, 99);">  plot_annotation(
+</span><span class="token token" style="color: rgb(155, 233, 99);">    title    = "Portafolio de Renta Variable Argentina — ADRs en USD",
+</span><span class="token token" style="color: rgb(155, 233, 99);">    subtitle = paste0(
+</span><span class="token token" style="color: rgb(155, 233, 99);">      "Tickers: YPF | LOMA | GGAL | PAM | MELI (NYSE/NASDAQ)",
+</span><span class="token token" style="color: rgb(155, 233, 99);">      "   |   Benchmark: Merval dolarizado (1 USD = 1500 ARS)",
+</span><span class="token token" style="color: rgb(155, 233, 99);">      "   |   Metodologia: Maximo Sharpe Ratio | rf = 5% TNA USD"
+</span><span class="token token" style="color: rgb(155, 233, 99);">    ),
+</span><span class="token token" style="color: rgb(155, 233, 99);">    caption  = paste0(
+</span><span class="token token" style="color: rgb(155, 233, 99);">      "Datos: Yahoo Finance via tidyquant",
+</span><span class="token token" style="color: rgb(155, 233, 99);">      "   |   Tasa rf: 5% TNA USD (T-Bill 3M)",
+</span><span class="token token" style="color: rgb(155, 233, 99);">      "   |   ", format(Sys.Date(), "%d/%m/%Y")
+</span><span class="token token" style="color: rgb(155, 233, 99);">    ),
+</span><span class="token token" style="color: rgb(155, 233, 99);">    theme = theme(
+</span><span class="token token" style="color: rgb(155, 233, 99);">      plot.title      = element_text(size = 15, face = "bold", color = "#1B4F72"),
+</span><span class="token token" style="color: rgb(155, 233, 99);">      plot.subtitle   = element_text(size = 8.5, color = "#555555"),
+</span><span class="token token" style="color: rgb(155, 233, 99);">      plot.caption    = element_text(size = 7, color = "#999999"),
+</span><span class="token token" style="color: rgb(155, 233, 99);">      plot.background = element_rect(fill = "white", color = NA),
+</span><span class="token token" style="color: rgb(155, 233, 99);">      plot.margin     = margin(12, 12, 8, 12)
+</span><span class="token token" style="color: rgb(155, 233, 99);">    )
+</span><span class="token token" style="color: rgb(155, 233, 99);">  )
+</span><span class="token token" style="color: rgb(155, 233, 99);">
+</span><span class="token token" style="color: rgb(155, 233, 99);">ggsave(
+</span><span class="token token" style="color: rgb(155, 233, 99);">  filename = "portafolio_galicia_diapo.png",
+</span><span class="token token" style="color: rgb(155, 233, 99);">  plot     = diapo,
+</span><span class="token token" style="color: rgb(155, 233, 99);">  width    = 18,
+</span><span class="token token" style="color: rgb(155, 233, 99);">  height   = 11,
+</span><span class="token token" style="color: rgb(155, 233, 99);">  dpi      = 200,
+</span><span class="token token" style="color: rgb(155, 233, 99);">  bg       = "white"
+</span><span class="token token" style="color: rgb(155, 233, 99);">)
+</span><span class="token token" style="color: rgb(155, 233, 99);">
+</span><span class="token token" style="color: rgb(155, 233, 99);">ggsave(
+</span><span class="token token" style="color: rgb(155, 233, 99);">  filename = "portafolio_galicia_diapo.pdf",
+</span><span class="token token" style="color: rgb(155, 233, 99);">  plot     = diapo,
+</span><span class="token token" style="color: rgb(155, 233, 99);">  width    = 18,
+</span><span class="token token" style="color: rgb(155, 233, 99);">  height   = 11,
+</span><span class="token token" style="color: rgb(155, 233, 99);">  bg       = "white"
+</span><span class="token token" style="color: rgb(155, 233, 99);">)
+</span><span class="token token" style="color: rgb(155, 233, 99);">
+</span><span class="token token" style="color: rgb(155, 233, 99);">cat("\nArchivos exportados:\n")
+</span><span class="token token" style="color: rgb(155, 233, 99);">cat("  portafolio_galicia_diapo.png\n")
+</span><span class="token token" style="color: rgb(155, 233, 99);">cat("  portafolio_galicia_diapo.pdf\n")
+</span><span class="token token" style="color: rgb(155, 233, 99);">RSCRIPT</span></code>

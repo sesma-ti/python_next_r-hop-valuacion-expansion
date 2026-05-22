@@ -1,0 +1,9 @@
+services:
+  model:
+    volumes:
+      - ./tmp:/app/output
+
+  report:
+    volumes:
+      - ./tmp:/app/public/tmp
+      - ./dist:/app/html

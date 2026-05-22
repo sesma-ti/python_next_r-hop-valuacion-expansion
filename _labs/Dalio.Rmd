@@ -1,0 +1,120 @@
+---
+title: "Dalio"
+output: html_document
+---
+
+```{r library, echo=FALSE}
+
+library(WDI)
+library(dplyr)
+library(tidyr)
+library(zoo)
+library(MSwM)
+```
+
+```{r get_country_data}
+get_country_data <- function(country_code) {
+  
+  indicators <- c(
+    gdp_growth = "NY.GDP.MKTP.KD.ZG",
+    inflation = "FP.CPI.TOTL.ZG",
+    credit_private = "FS.AST.PRVT.GD.ZS",
+    real_interest = "FR.INR.RINR"
+  )
+  
+  df <- WDI(
+    country = country_code,
+    indicator = indicators,
+    start = 1980,
+    end = 2024
+  )
+  
+  df <- df %>%
+    select(year, all_of(names(indicators))) %>%
+    arrange(year) %>%
+    drop_na()
+  
+  return(df)
+}
+```
+
+```{r build_features}
+build_features <- function(df) {
+  
+  df <- df %>%
+    mutate(
+      credit_impulse = credit_private - lag(credit_private),
+      inflation_dev = inflation - rollmean(inflation, 5, fill = NA, align = "right"),
+      monetary_condition = -real_interest
+    ) %>%
+    drop_na()
+  
+  return(df)
+}
+
+```
+
+```{r standardize_features}
+standardize_features <- function(df) {
+  
+  features <- df %>%
+    select(gdp_growth, credit_impulse, inflation_dev, monetary_condition)
+  
+  features_scaled <- scale(features)
+  
+  df_scaled <- cbind(year = df$year, as.data.frame(features_scaled))
+  
+  return(df_scaled)
+}
+
+```
+
+```{r run_markov_model}
+run_markov_model <- function(df_scaled) {
+  
+  # Modelo base lineal
+  lm_model <- lm(
+    gdp_growth ~ credit_impulse + inflation_dev + monetary_condition,
+    data = df_scaled
+  )
+  
+  # Modelo con 2 regímenes
+  ms_model <- msmFit(lm_model, k = 2, sw = c(TRUE, TRUE, TRUE, TRUE))
+  
+  return(ms_model)
+}
+```
+
+```{r get_current_cycle}
+get_current_cycle <- function(ms_model, df_scaled) {
+  
+  probs <- ms_model@Fit@smoProb
+  
+  last_prob <- probs[nrow(probs), ]
+  
+  if(last_prob[1] > last_prob[2]) {
+    regime <- "Expansion"
+  } else {
+    regime <- "Contraction"
+  }
+  
+  return(list(
+    last_year = max(df_scaled$year),
+    prob_expansion = round(last_prob[1], 3),
+    prob_contraction = round(last_prob[2], 3),
+    classification = regime
+  ))
+}
+
+```
+
+```{r main}
+country_code <- "ARG"
+scaled <- country_code |>
+  get_country_data() |>
+  build_features() |>
+  standardize_features()
+ms_model <- run_markov_model(scaled)
+result <- get_current_cycle(ms_model, scaled)
+resul
+```

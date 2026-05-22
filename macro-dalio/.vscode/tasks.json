@@ -1,0 +1,32 @@
+{
+    "version": "2.0.0",
+    "tasks": [
+        {
+            "label": "Clean Run Service",
+            "type": "shell",
+            "command": "docker compose -f docker-compose.yml run --rm --build ${input:service}",
+            "presentation": {
+                "reveal": "always",
+                "panel": "new"
+            },
+            "problemMatcher": []
+        },
+        {
+            "label": "(DEV) Clean Run Service",
+            "type": "shell",
+            "command": "docker compose -f docker-compose.yml -f docker-compose.dev.yml run --rm --build ${input:service}",
+            "presentation": {
+                "reveal": "always",
+                "panel": "new"
+            },
+            "problemMatcher": []
+        }
+    ],
+    "inputs": [
+        {
+            "id": "service",
+            "type": "promptString",
+            "description": "Docker Compose service name"
+        }
+    ]
+}
